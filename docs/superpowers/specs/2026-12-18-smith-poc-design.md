@@ -1,7 +1,9 @@
 # Smith P0 design: flexible dry-run walking skeleton
 
-**Date:** 2026-12-18  
-**Status:** P0 design record  
+**Date:** 2026-12-18
+
+**Status:** P0 design record
+
 **Related:** [Smith roadmap #1](https://github.com/atypica-uk/smith/issues/1),
 [POC #2](https://github.com/atypica-uk/smith/issues/2),
 [task sessions #3](https://github.com/atypica-uk/smith/issues/3),
@@ -40,9 +42,10 @@ declarative stage graph.
   trusted local fixture checkout copied to a disposable workspace. Embedded
   mode is not a sandbox; isolated execution for untrusted repositories is a
   later prerequisite in #9.
-- A shared host kit extraction (#247) or Assay refactor (#59). P0 keeps host
-  mechanics behind small interfaces so those can be informed by the working
-  slice.
+- A shared host kit extraction ([Foundry #247](https://github.com/atypica-uk/foundry/issues/247))
+  or Assay refactor ([Assay #59](https://github.com/atypica-uk/assay/issues/59)).
+  P0 keeps host mechanics behind small interfaces so those can be informed by
+  the working slice.
 
 ## Walking-skeleton architecture
 
@@ -118,10 +121,12 @@ text is untrusted data and never grants capabilities or loads code.
 ### Repository workspace and environment harness
 
 P0 runs against a trusted local fixture repository. The host copies the checkout
-into a disposable workspace under the state dir (or creates/uses a clean Git
-baseline as needed) and leaves the original checkout untouched. Changes and
-repository state are captured by the host from the workspace; model claims of
-edits or test success are not trusted.
+into a host-owned disposable temporary workspace outside the target repository
+and separate from persistent session/state storage (configurable workspace root,
+private per-run temp directory by default; creates or uses a clean Git baseline
+as needed) and leaves the original checkout untouched. Workspace cleanup or
+retention is explicit; changes and repository state are captured by the host
+from the workspace, and model claims of edits or test success are not trusted.
 
 Configured commands are host-supplied (for example a fixture environment config
 path passed to the runner), not implicitly executed from files inside the target

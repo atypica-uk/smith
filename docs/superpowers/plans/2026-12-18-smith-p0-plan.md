@@ -1,24 +1,28 @@
 # Smith P0 implementation plan
 
-**Date:** 2026-12-18  
-**Design:** [P0 design](../specs/2026-12-18-smith-poc-design.md)  
-**Umbrella:** [Smith #2](https://github.com/atypica-uk/smith/issues/2)  
+**Date:** 2026-12-18
+
+**Design:** [P0 design](../specs/2026-12-18-smith-poc-design.md)
+
+**Umbrella:** [Smith #2](https://github.com/atypica-uk/smith/issues/2)
+
 **Roadmap:** [Smith #1](https://github.com/atypica-uk/smith/issues/1)
 
 ## Approach
 
 Land a thin walking skeleton first, then deepen its seams: repository scaffold,
 scripted session skeleton, dynamic skills/tools, environment/action harness, real
-Foundry integration, and seed evaluation. Each phase is one PR, has its own
-tracking issue, and merges after independent review before the next phase
-starts. Phases may adjust later issues when the working slice reveals a better
-seam, but do not stack multiple phases into one PR.
+Foundry integration, and seed evaluation. Each implementation phase is one PR
+with its own tracking issue; P0.0 is recorded under umbrella #2 and does not
+close it. Each PR merges after independent review before the next phase starts.
+Phases may adjust later issues when the working slice reveals a better seam, but
+do not stack multiple phases into one PR.
 
 P0 implementation issues:
 
 | Phase | Issue | PR boundary | Depends on |
 | --- | --- | --- | --- |
-| P0.0 design | [#2](https://github.com/atypica-uk/smith/issues/2) | This design record and plan only | — |
+| P0.0 design | [#2](https://github.com/atypica-uk/smith/issues/2) (umbrella; remains open) | This design record and plan only | — |
 | P0.1 scaffold | [#11](https://github.com/atypica-uk/smith/issues/11) | Package/toolchain, CLI stub, checks, CI, `CONTRIBUTING.md`, PR template | P0.0 |
 | P0.2 sessions | [#12](https://github.com/atypica-uk/smith/issues/12) | Strict host records, filesystem session store, scripted runtime seam, local run/resume/status/stop CLI | P0.1 |
 | P0.3 skills/tools | [#13](https://github.com/atypica-uk/smith/issues/13) | Built-in markdown skill catalog/read, repo tool registry, capability policy and audit hooks | P0.2 |
@@ -68,9 +72,10 @@ recorded in `docs/followups.md` or a tracked issue.
 ### P0.4 — environment and dry-run actions (Smith #14)
 
 - Versioned host-supplied environment config (argv commands, relative cwd,
-  bounded timeout), disposable workspace copy from a trusted local fixture with
-  baseline capture and original untouched. No implicit execution of command
-  config found inside the target repo.
+  bounded timeout), host-owned disposable temp workspace copy from a trusted
+  local fixture (outside the target repo and separate from persistent state;
+  explicit cleanup/retention) with baseline capture and original untouched. No
+  implicit execution of command config found inside the target repo.
 - Host command gate with timeout/output caps and structured results; host-owned
   repository status/diff capture with caps.
 - `request_action` dry-run handling: `publish_change` validates, runs configured
