@@ -1,0 +1,35 @@
+{
+  "name": "@atypica/smith",
+  "version": "0.0.0",
+  "description": "Flexible engineering task agent built on Foundry",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.4"
+  },
+  "packageManager": "pnpm@9.15.9",
+  "bin": {
+    "smith": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build && pnpm run docs:check",
+    "docs:check": "node scripts/check-docs.mjs",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "lint": "biome lint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@types/node": "^26.6.11",
+    "tsup": "^9.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
