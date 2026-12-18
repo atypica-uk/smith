@@ -27,4 +27,6 @@ foundry-plugins and Smith:
   exception triage.
 
 No code or supported configuration exists yet; the roadmap issue tracks the
-workstreams and their repositories.
+workstreams and their repositories. Contributions and agent changes follow
+[AGENTS.md](AGENTS.md) (small phased PRs, independent review and tracked
+follow-ups); known gaps live in [docs/followups.md](docs/followups.md).
