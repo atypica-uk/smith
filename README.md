@@ -21,10 +21,13 @@ foundry-plugins and Smith:
 - A shared **host application kit** provides reusable config/credential,
   plugin/repository lifecycle, host context, policy/audit and integration
   adapter mechanics.
-- **Smith** owns task/result contracts, engineering workflows (plan →
-  implement/diagnose → host verification → bounded repair), GitHub issue input
-  and approval-gated write-back, an evaluation corpus, and later APM-informed
-  exception triage.
+- **Smith** owns durable, free-form task sessions and conversation, dynamically
+  loaded skills and scoped tools, flexible outcomes (answer, investigate, ask,
+  propose a split, edit/test or hand back), GitHub interaction surfaces and
+  approval-gated host actions, an outcome/action/safety evaluation harness, and
+  later APM-informed exception triage. Work shapes are not forced into a fixed
+  issue template or a single staged workflow; the host harness supplies trust,
+  repo environment/checks, action approval/audit and bounded execution.
 
 No code or supported configuration exists yet; the roadmap issue tracks the
 workstreams and their repositories. Contributions and agent changes follow
