@@ -1,2 +1,58 @@
-export { runCli, type CliIO } from "./cli/run.js";
+export { type CliContext, type CliIO, runCli } from "./cli/run.js";
+export { SessionError, type SessionErrorCode } from "./session/errors.js";
+export {
+  type SessionHarnessOptions,
+  SessionHarness,
+  stopSession,
+} from "./session/harness.js";
+export { type AgentRuntime, ScriptedRuntime, type SessionTurnInput } from "./session/runtime.js";
+export {
+  type ActionRequest,
+  ActionRequestSchema,
+  DEFAULT_MAX_TURNS,
+  MAX_ACTION_REQUESTS,
+  MAX_ACTIONS_PER_TURN,
+  MAX_ACTION_SUMMARY_CHARS,
+  MAX_HISTORY_MESSAGES,
+  MAX_MESSAGE_CHARS,
+  MAX_METADATA_ENTRIES,
+  MAX_METADATA_VALUE_CHARS,
+  MAX_QUESTION_CHARS,
+  MAX_REPOSITORY_CHARS,
+  MAX_REQUEST_CHARS,
+  MAX_SCRIPT_FILE_BYTES,
+  MAX_SESSION_FILE_BYTES,
+  MAX_TURNS_LIMIT,
+  MessageTextSchema,
+  type PendingQuestion,
+  PendingQuestionSchema,
+  type Question,
+  QuestionSchema,
+  type RequestMetadata,
+  RequestMetadataSchema,
+  type RequestRecord,
+  RequestRecordSchema,
+  type RequestSource,
+  RequestSourceSchema,
+  SESSION_SCHEMA_VERSION,
+  type SessionErrorRecord,
+  SessionErrorRecordSchema,
+  type SessionMessage,
+  SessionMessageSchema,
+  type SessionRecord,
+  SessionRecordSchema,
+  type SessionStatus,
+  SessionStatusSchema,
+  type StoredActionRequest,
+  StoredActionRequestSchema,
+  type TurnEnvelope,
+  TurnEnvelopeSchema,
+} from "./session/schemas.js";
+export {
+  assertStateDirOutsideRepository,
+  resolveStateDir,
+  type SessionStoreOptions,
+  SessionStore,
+  type StateDirOptions,
+} from "./session/store.js";
 export { VERSION } from "./version.js";

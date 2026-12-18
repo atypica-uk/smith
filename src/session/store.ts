@@ -1,0 +1,306 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { SessionError } from "./errors.js";
+import {
+  formatSchemaIssues,
+  MAX_SESSION_FILE_BYTES,
+  RequestRecordSchema,
+  SESSION_SCHEMA_VERSION,
+  SessionIdSchema,
+  SessionRecordSchema,
+  type RequestRecord,
+  type SessionRecord,
+} from "./schemas.js";
+
+/** Options for resolving the configurable Smith state directory. */
+export interface StateDirOptions {
+  stateDir?: string;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}
+
+/**
+ * Resolves the host state directory from an explicit path, `SMITH_STATE_DIR`,
+ * or `$XDG_STATE_HOME/smith` (falling back to `~/.local/state/smith`).
+ */
+export function resolveStateDir(options: StateDirOptions = {}): string {
+  if (options.stateDir !== undefined) {
+    if (options.stateDir.trim() === "") {
+      throw new SessionError("STATE_DIR_INVALID", "State directory must not be empty");
+    }
+    return path.resolve(options.stateDir);
+  }
+  const env = options.env ?? process.env;
+  const fromEnv = env.SMITH_STATE_DIR?.trim();
+  if (fromEnv !== undefined && fromEnv !== "") {
+    return path.resolve(fromEnv);
+  }
+  const home = options.homeDir ?? homedir();
+  const xdg = env.XDG_STATE_HOME?.trim();
+  const base =
+    xdg !== undefined && xdg !== "" && path.isAbsolute(xdg)
+      ? xdg
+      : path.join(home, ".local", "state");
+  return path.join(base, "smith");
+}
+
+/** Options for constructing a filesystem session store. */
+export interface SessionStoreOptions {
+  stateDir: string;
+  clock?: () => Date;
+  idFactory?: () => string;
+}
+
+function realPathFor(target: string): string {
+  let cursor = path.resolve(target);
+  const tail: string[] = [];
+  while (!existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  try {
+    return path.join(realpathSync(cursor), ...tail);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
+ * Rejects a state directory located inside the target repository.
+ *
+ * Throws `SessionError("STATE_DIR_INVALID")` when the resolved state directory
+ * is the repository itself or one of its descendants.
+ */
+export function assertStateDirOutsideRepository(stateDir: string, repository: string): void {
+  let repoReal: string;
+  try {
+    repoReal = realpathSync(repository);
+  } catch {
+    throw new SessionError("REPOSITORY_NOT_FOUND", "Repository path is not an existing directory");
+  }
+  const stateReal = realPathFor(stateDir);
+  const relative = path.relative(repoReal, stateReal);
+  if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) {
+    throw new SessionError("STATE_DIR_INVALID", "State directory must be outside the repository");
+  }
+}
+
+/**
+ * Filesystem-backed session store with atomic writes, bounded records and
+ * strict schema validation.
+ */
+export class SessionStore {
+  readonly stateDir: string;
+  private readonly sessionsDir: string;
+  private readonly clock: () => Date;
+  private readonly idFactory: () => string;
+
+  constructor(options: SessionStoreOptions) {
+    if (typeof options.stateDir !== "string" || options.stateDir.trim() === "") {
+      throw new SessionError("STATE_DIR_INVALID", "State directory must not be empty");
+    }
+    this.stateDir = path.resolve(options.stateDir);
+    this.sessionsDir = path.join(this.stateDir, "sessions");
+    this.clock = options.clock ?? (() => new Date());
+    this.idFactory = options.idFactory ?? (() => `ses_${randomUUID()}`);
+  }
+
+  /** Creates a new running session from a validated free-form request. */
+  create(request: RequestRecord): SessionRecord {
+    const parsedRequest = RequestRecordSchema.safeParse(request);
+    if (!parsedRequest.success) {
+      throw new SessionError(
+        "INVALID_REQUEST",
+        `Invalid request: ${formatSchemaIssues(parsedRequest.error)}`,
+      );
+    }
+    const now = this.clock().toISOString();
+    const id = this.idFactory();
+    if (!SessionIdSchema.safeParse(id).success) {
+      throw new SessionError("INVALID_SESSION_ID", "Session id generator returned an invalid id");
+    }
+    if (existsSync(this.sessionPath(id))) {
+      throw new SessionError("SESSION_EXISTS", "Session already exists");
+    }
+    const record = SessionRecordSchema.parse({
+      version: SESSION_SCHEMA_VERSION,
+      id,
+      status: "running",
+      repository: parsedRequest.data.repository,
+      source: parsedRequest.data.source,
+      ...(parsedRequest.data.metadata === undefined
+        ? {}
+        : { metadata: parsedRequest.data.metadata }),
+      turnCount: 1,
+      messages: [
+        {
+          id: "msg_1_user",
+          role: "user",
+          kind: "request",
+          text: parsedRequest.data.text,
+          turn: 1,
+          createdAt: now,
+        },
+      ],
+      actionRequests: [],
+      historyTruncated: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    this.writeAtomically(record);
+    return record;
+  }
+
+  /** Loads and strictly validates one session record by id. */
+  load(id: string): SessionRecord {
+    this.assertSessionId(id);
+    const file = this.sessionPath(id);
+    let stats: ReturnType<typeof lstatSync>;
+    try {
+      stats = lstatSync(file);
+    } catch {
+      throw new SessionError("SESSION_NOT_FOUND", "Session not found");
+    }
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new SessionError("SESSION_CORRUPT", "Session record is not a regular file");
+    }
+    if (stats.size > MAX_SESSION_FILE_BYTES) {
+      throw new SessionError("SESSION_OVERSIZED", "Session record exceeds the size limit");
+    }
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      throw new SessionError("SESSION_CORRUPT", "Session record is not valid JSON");
+    }
+    const parsed = SessionRecordSchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      throw new SessionError(
+        "SESSION_CORRUPT",
+        `Session record is invalid: ${formatSchemaIssues(parsed.error)}`,
+      );
+    }
+    if (parsed.data.id !== id) {
+      throw new SessionError("SESSION_CORRUPT", "Session record id does not match its file");
+    }
+    return parsed.data;
+  }
+
+  /** Atomically updates a session record via a pure mutator callback. */
+  update(id: string, updater: (current: SessionRecord) => SessionRecord): SessionRecord {
+    const current = this.load(id);
+    const next = updater(structuredClone(current));
+    const parsed = SessionRecordSchema.safeParse(next);
+    if (!parsed.success) {
+      throw new SessionError(
+        "INVALID_SESSION_RECORD",
+        `Updated session record is invalid: ${formatSchemaIssues(parsed.error)}`,
+      );
+    }
+    if (parsed.data.id !== id) {
+      throw new SessionError("INVALID_SESSION_RECORD", "Updated session id does not match");
+    }
+    if (parsed.data.createdAt !== current.createdAt) {
+      throw new SessionError("INVALID_SESSION_RECORD", "Session creation time is immutable");
+    }
+    this.writeAtomically(parsed.data);
+    return parsed.data;
+  }
+
+  /** Lists all valid sessions in this state directory, newest update first. */
+  list(): SessionRecord[] {
+    let entries: string[];
+    try {
+      entries = readdirSync(this.sessionsDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new SessionError("STATE_DIR_INVALID", "Unable to read state directory");
+    }
+    const sessions: SessionRecord[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json") || entry.startsWith(".")) continue;
+      sessions.push(this.load(entry.slice(0, -".json".length)));
+    }
+    sessions.sort((left, right) => {
+      const byUpdate = right.updatedAt.localeCompare(left.updatedAt);
+      return byUpdate !== 0 ? byUpdate : left.id.localeCompare(right.id);
+    });
+    return sessions;
+  }
+
+  private assertSessionId(id: string): void {
+    if (!SessionIdSchema.safeParse(id).success) {
+      throw new SessionError("INVALID_SESSION_ID", "Invalid session id");
+    }
+  }
+
+  private sessionPath(id: string): string {
+    this.assertSessionId(id);
+    return path.join(this.sessionsDir, `${id}.json`);
+  }
+
+  private ensureSessionsDir(): void {
+    try {
+      mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
+      if (statSync(this.sessionsDir).isDirectory()) chmodSync(this.sessionsDir, 0o700);
+    } catch {
+      throw new SessionError("STATE_DIR_INVALID", "Unable to create state directory");
+    }
+  }
+
+  private writeAtomically(record: SessionRecord): void {
+    const serialized = `${JSON.stringify(record, null, 2)}\n`;
+    if (Buffer.byteLength(serialized, "utf8") > MAX_SESSION_FILE_BYTES) {
+      throw new SessionError("SESSION_OVERSIZED", "Session record exceeds the size limit");
+    }
+    this.ensureSessionsDir();
+    const target = this.sessionPath(record.id);
+    const temp = path.join(
+      this.sessionsDir,
+      `.${record.id}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+    );
+    let fd: number | undefined;
+    try {
+      fd = openSync(temp, "wx", 0o600);
+      writeFileSync(fd, serialized, "utf8");
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      renameSync(temp, target);
+    } catch (error) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          fd = undefined;
+        }
+      }
+      try {
+        unlinkSync(temp);
+      } catch {
+        fd = undefined;
+      }
+      if (error instanceof SessionError) throw error;
+      throw new SessionError("WRITE_FAILED", "Unable to write session record");
+    }
+  }
+}

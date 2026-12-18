@@ -132,9 +132,10 @@ A change is ready to merge when:
 
 - `README.md` — project overview and links to the collective roadmap.
 - `AGENTS.md` — these rules; `CONTRIBUTING.md` — setup and checks.
-- `src/` — library/CLI code (currently the P0.1 CLI scaffold); `test/` —
-  offline vitest tests; `scripts/` — repository checks; `.github/` — CI and PR
-  template.
+- `src/` — library/CLI code: `src/session/` holds strict schemas, filesystem
+  store, runtime seam/scripted double and session harness; `src/cli/` holds the
+  local run/respond/status/list/stop commands. `test/` — offline vitest tests;
+  `scripts/` — repository checks; `.github/` — CI and PR template.
 - `docs/superpowers/specs/` and `docs/superpowers/plans/` — dated design
   records and implementation plans; `docs/followups.md` — tracked known gaps/
   follow-ups not scheduled yet.

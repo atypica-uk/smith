@@ -20,20 +20,20 @@ function capture(): {
 }
 
 describe("CLI scaffold", () => {
-  it("prints help for no arguments, -h and --help", () => {
+  it("prints help for no arguments, -h and --help", async () => {
     for (const argv of [[], ["-h"], ["--help"]]) {
       const result = capture();
-      expect(runCli(argv, result.io)).toBe(0);
+      expect(await runCli(argv, result.io)).toBe(0);
       expect(result.stdout.join("")).toContain("Usage:");
       expect(result.stdout.join("")).toContain("smith [options]");
       expect(result.stderr).toEqual([]);
     }
   });
 
-  it("prints the version for -v and --version", () => {
+  it("prints the version for -v and --version", async () => {
     for (const argv of [["-v"], ["--version"]]) {
       const result = capture();
-      expect(runCli(argv, result.io)).toBe(0);
+      expect(await runCli(argv, result.io)).toBe(0);
       expect(result.stdout.join("")).toBe(`${VERSION}\n`);
       expect(result.stderr).toEqual([]);
     }
@@ -46,10 +46,10 @@ describe("CLI scaffold", () => {
     expect(VERSION).toBe(packageJson.version);
   });
 
-  it("rejects unknown commands and extra arguments", () => {
+  it("rejects unknown commands and extra arguments", async () => {
     for (const argv of [["frobnicate"], ["--version", "extra"]]) {
       const result = capture();
-      expect(runCli(argv, result.io)).toBe(1);
+      expect(await runCli(argv, result.io)).toBe(1);
       expect(result.stdout).toEqual([]);
       expect(result.stderr.join("")).toContain("Unknown command:");
       expect(result.stderr.join("")).toContain('Run "smith --help" for usage.');
