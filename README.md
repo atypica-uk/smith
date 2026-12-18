@@ -7,10 +7,13 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** early P0 scaffold. The CLI currently exposes only `--help` and
-`--version`; session, skill/tool, environment and agent behavior arrive in later
-P0 slices. See the collective parent issue for fundamentals, milestones and
-linked work across Foundry, Assay, foundry-plugins and Smith:
+**Status:** P0.2 session walking skeleton. The CLI supports local dry-run
+`run`, `respond`, `status`, `list` and `stop` commands backed by a JSON
+scripted runtime double; durable sessions store bounded, strictly validated
+records under a private host state directory. Real Foundry models/tools, skills
+and repository environment/checks arrive in later P0 slices. See the collective
+parent issue for fundamentals, milestones and linked work across Foundry, Assay,
+foundry-plugins and Smith:
 
 - [Smith fundamentals and collective roadmap](https://github.com/atypica-uk/smith/issues/1)
 
@@ -34,7 +37,9 @@ linked work across Foundry, Assay, foundry-plugins and Smith:
 
 Setup, checks and contribution flow are documented in
 [CONTRIBUTING.md](CONTRIBUTING.md). Offline checks run with `mise run check`;
-no models, credentials or network access are required.
+no models, credentials or network access are required. The P0.2 CLI uses a
+JSON scripted turn fixture for the runtime double; see
+[CONTRIBUTING.md](CONTRIBUTING.md#cli-p02) for commands and the fixture format.
 
 Contributions and agent changes follow [AGENTS.md](AGENTS.md) (small phased PRs,
 independent review and tracked follow-ups); known gaps live in

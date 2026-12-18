@@ -32,20 +32,59 @@ Run tasks with `mise run <task>`:
 | `docs-check` | Check local Markdown links resolve. |
 | `check` | Run format check, lint, typecheck, tests, build and docs check. |
 
-After `mise run build`, the CLI scaffold can be checked locally:
+After `mise run build`, the CLI can be checked locally:
 
 ```sh
 node dist/cli.js --help
 node dist/cli.js --version
+node dist/cli.js list
 ```
+
+## CLI (P0.2)
+
+The P0.2 CLI is a local dry-run walking skeleton. It accepts a free-form request
+text (no issue template) plus a local repository path and drives it through a
+JSON scripted runtime double; no real model or repository tools are invoked
+yet. A script file is a JSON array of turn envelopes indexed by turn number:
+
+```json
+[
+  {
+    "message": "I need one detail before continuing.",
+    "question": { "text": "Which file should I inspect?" }
+  },
+  {
+    "message": "Handled using the follow-up answer.",
+    "actionRequests": [{ "kind": "propose_split", "summary": "Optional proposal." }]
+  }
+]
+```
+
+Typical commands:
+
+```sh
+node dist/cli.js run --repo /path/to/checkout --request "Investigate the startup warning" --script turns.json
+node dist/cli.js status <session-id>
+node dist/cli.js list
+node dist/cli.js respond <session-id> --message "Use src/app.ts" --script turns.json
+node dist/cli.js stop <session-id>
+```
+
+`run` also accepts `--request-file <path>` and `--source fixture`; `--json`
+prints the full session record or session list. A question envelope pauses the
+session as `waiting_for_answer`, and `respond` resumes it with the follow-up and
+bounded prior context. Unknown options/actions, malformed envelopes and invalid
+state transition fail closed with clear errors.
 
 ## State, secrets and generated files
 
-Persistent Smith session state uses a configurable private host state directory,
-defaulting to `$XDG_STATE_HOME/smith` (falling back to
-`~/.local/state/smith`), and never lives inside a target repository. Tests and
-local fixtures use temporary directories. The P0.2 runner implements the concrete
-state-dir configuration; until then do not commit session state, generated
+Persistent Smith session state uses a configurable private host state directory:
+`--state-dir` overrides `SMITH_STATE_DIR`, which overrides
+`$XDG_STATE_HOME/smith` (falling back to `~/.local/state/smith`). The state
+directory must be outside the target repository; the runner rejects one inside
+the checkout. Sessions are atomic, bounded, schema-validated records under
+`<state-dir>/sessions/<session-id>.json` with private permissions; tests and
+local fixtures use temporary directories. Do not commit session state, generated
 output, `.env` files or credentials. `node_modules/`, `dist/`, coverage output
 and environment files are gitignored.
 
