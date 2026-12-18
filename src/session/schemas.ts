@@ -57,10 +57,12 @@ export const SessionStatusSchema = z.enum([
   "failed",
   "stopped",
 ]);
+/** Lifecycle status stored on a persisted session. */
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
 /** Request source values accepted by the local runner skeleton. */
 export const RequestSourceSchema = z.enum(["local", "fixture"]);
+/** Source of a free-form request record. */
 export type RequestSource = z.infer<typeof RequestSourceSchema>;
 
 /** Bounded string metadata attached to a free-form request. */
@@ -69,6 +71,7 @@ export const RequestMetadataSchema = z
   .refine((value) => Object.keys(value).length <= MAX_METADATA_ENTRIES, {
     message: `Metadata must have at most ${MAX_METADATA_ENTRIES} entries`,
   });
+/** Bounded string metadata attached to a free-form request. */
 export type RequestMetadata = z.infer<typeof RequestMetadataSchema>;
 
 /** Free-form request record accepted by the session harness. */
@@ -88,6 +91,7 @@ export const RequestRecordSchema = z
     metadata: RequestMetadataSchema.optional(),
   })
   .strict();
+/** Validated free-form request record. */
 export type RequestRecord = z.infer<typeof RequestRecordSchema>;
 
 /** A dry-run action request the agent may include in a turn envelope. */
@@ -101,6 +105,7 @@ export const ActionRequestSchema = z
       .refine(nonBlank, { message: "Action summary must not be blank" }),
   })
   .strict();
+/** Validated dry-run action request from a turn envelope. */
 export type ActionRequest = z.infer<typeof ActionRequestSchema>;
 
 /** Optional clarifying question recorded by the host for a waiting session. */
@@ -113,6 +118,7 @@ export const QuestionSchema = z
       .refine(nonBlank, { message: "Question text must not be blank" }),
   })
   .strict();
+/** Validated clarifying question from a turn envelope. */
 export type Question = z.infer<typeof QuestionSchema>;
 
 /** Turn envelope returned by a runtime adapter and validated by the host. */
@@ -127,6 +133,7 @@ export const TurnEnvelopeSchema = z
     actionRequests: z.array(ActionRequestSchema).max(MAX_ACTIONS_PER_TURN).optional(),
   })
   .strict();
+/** Validated agent turn envelope. */
 export type TurnEnvelope = z.infer<typeof TurnEnvelopeSchema>;
 
 /** Free-form follow-up message text validated before resuming a session. */
@@ -152,6 +159,7 @@ export const SessionMessageSchema = z
     createdAt: IsoDateSchema,
   })
   .strict();
+/** Stored transcript message record. */
 export type SessionMessage = z.infer<typeof SessionMessageSchema>;
 
 /** Pending question reference stored on a waiting session. */
@@ -162,6 +170,7 @@ export const PendingQuestionSchema = z
     askedAt: IsoDateSchema,
   })
   .strict();
+/** Stored pending question reference. */
 export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;
 
 /** Stored action request metadata recorded in a session record. */
@@ -174,6 +183,7 @@ export const StoredActionRequestSchema = z
     createdAt: IsoDateSchema,
   })
   .strict();
+/** Stored action request record. */
 export type StoredActionRequest = z.infer<typeof StoredActionRequestSchema>;
 
 /** Safe error record persisted when a session fails closed. */
@@ -183,6 +193,7 @@ export const SessionErrorRecordSchema = z
     message: z.string().min(1).max(1_000),
   })
   .strict();
+/** Safe persisted failure record. */
 export type SessionErrorRecord = z.infer<typeof SessionErrorRecordSchema>;
 
 /** Strict persisted session record schema. */
@@ -195,6 +206,7 @@ export const SessionRecordSchema = z
     source: RequestSourceSchema,
     metadata: RequestMetadataSchema.optional(),
     turnCount: z.number().int().min(1).max(MAX_TURNS_LIMIT),
+    maxTurns: z.number().int().min(1).max(MAX_TURNS_LIMIT),
     messages: z.array(SessionMessageSchema).max(MAX_HISTORY_MESSAGES),
     pendingQuestion: PendingQuestionSchema.optional(),
     actionRequests: z.array(StoredActionRequestSchema).max(MAX_ACTION_REQUESTS),
@@ -233,6 +245,13 @@ export const SessionRecordSchema = z
         message: "Only failed sessions may have an error record",
       });
     }
+    if (session.turnCount > session.maxTurns) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["turnCount"],
+        message: "Turn count exceeds session maxTurns",
+      });
+    }
     session.messages.forEach((message, index) => {
       if (message.turn > session.turnCount) {
         ctx.addIssue({
@@ -259,6 +278,7 @@ export const SessionRecordSchema = z
       }
     });
   });
+/** Strict persisted session record. */
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 
 /** Formats Zod issues without echoing untrusted input values. */

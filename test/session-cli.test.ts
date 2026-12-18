@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -225,6 +225,21 @@ describe("session CLI", () => {
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain("Specify exactly one of --request or --request-file");
     expect(missing.stderr).toContain('Run "smith --help" for usage.');
+
+    const insideRepo = await invoke([
+      "run",
+      "--repo",
+      repo,
+      "--request",
+      "x",
+      "--script",
+      script,
+      "--state-dir",
+      path.join(repo, "..state"),
+    ]);
+    expect(insideRepo.code).toBe(1);
+    expect(insideRepo.stderr).toContain("State directory must be outside the repository");
+    expect(existsSync(path.join(repo, "..state"))).toBe(false);
 
     const both = await invoke([
       "run",

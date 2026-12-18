@@ -19,8 +19,10 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { SessionError } from "./errors.js";
 import {
+  DEFAULT_MAX_TURNS,
   formatSchemaIssues,
   MAX_SESSION_FILE_BYTES,
+  MAX_TURNS_LIMIT,
   RequestRecordSchema,
   SESSION_SCHEMA_VERSION,
   SessionIdSchema,
@@ -99,7 +101,10 @@ export function assertStateDirOutsideRepository(stateDir: string, repository: st
   }
   const stateReal = realPathFor(stateDir);
   const relative = path.relative(repoReal, stateReal);
-  if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) {
+  const inside =
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  if (inside) {
     throw new SessionError("STATE_DIR_INVALID", "State directory must be outside the repository");
   }
 }
@@ -124,8 +129,8 @@ export class SessionStore {
     this.idFactory = options.idFactory ?? (() => `ses_${randomUUID()}`);
   }
 
-  /** Creates a new running session from a validated free-form request. */
-  create(request: RequestRecord): SessionRecord {
+  /** Creates a new running session from a validated free-form request and max-turn limit. */
+  create(request: RequestRecord, options: { maxTurns?: number } = {}): SessionRecord {
     const parsedRequest = RequestRecordSchema.safeParse(request);
     if (!parsedRequest.success) {
       throw new SessionError(
@@ -134,6 +139,13 @@ export class SessionStore {
       );
     }
     const now = this.clock().toISOString();
+    const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+    if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > MAX_TURNS_LIMIT) {
+      throw new SessionError(
+        "INVALID_OPTIONS",
+        `maxTurns must be an integer between 1 and ${MAX_TURNS_LIMIT}`,
+      );
+    }
     const id = this.idFactory();
     if (!SessionIdSchema.safeParse(id).success) {
       throw new SessionError("INVALID_SESSION_ID", "Session id generator returned an invalid id");
@@ -151,6 +163,7 @@ export class SessionStore {
         ? {}
         : { metadata: parsedRequest.data.metadata }),
       turnCount: 1,
+      maxTurns,
       messages: [
         {
           id: "msg_1_user",

@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -19,6 +20,7 @@ import {
   SessionHarness,
   SessionStore,
   ScriptedRuntime,
+  stopSession,
   TurnEnvelopeSchema,
 } from "../src/index.js";
 
@@ -42,14 +44,26 @@ function fixtureRepo(files: Record<string, string> = { "README.md": "# Fixture\n
 
 function makeHarness(
   runtime: AgentRuntime,
-  options: { stateDir?: string; maxTurns?: number } = {},
+  options: { stateDir?: string; maxTurns?: number; clock?: () => Date } = {},
 ): SessionHarness {
   const store = new SessionStore({ stateDir: options.stateDir ?? tempDir("smith-state-") });
   return new SessionHarness({
     store,
     runtime,
     ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
   });
+}
+
+function expectSyncSessionError(action: () => unknown, code: string): void {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(SessionError);
+    expect((error as SessionError).code).toBe(code);
+    return;
+  }
+  throw new Error(`Expected SessionError(${code})`);
 }
 
 async function expectSessionError(action: Promise<unknown>, code: string): Promise<SessionError> {
@@ -179,7 +193,7 @@ describe("SessionHarness", () => {
   it("fails closed on malformed envelopes and runtime errors without leaking input secrets", async () => {
     const repo = fixtureRepo();
     const stateDir = tempDir("smith-state-");
-    const secret = "sk-live-top-secret-123";
+    const secret = "fake-secret-value-123";
     const malformedRuntime = new ScriptedRuntime([{ message: "ok", unexpected: secret }]);
     const malformedHarness = makeHarness(malformedRuntime, { stateDir });
     await expectSessionError(
@@ -203,10 +217,11 @@ describe("SessionHarness", () => {
       },
     };
     const throwingHarness = makeHarness(throwingRuntime, { stateDir });
-    await expectSessionError(
+    const runtimeError = await expectSessionError(
       throwingHarness.start({ source: "local", repository: repo, text: "Fail safely." }),
       "RUNTIME_ERROR",
     );
+    expect(runtimeError.cause).toBeUndefined();
     const failedRuntimeSession = throwingHarness.list().find((session) => session.id !== failed.id);
     expect(failedRuntimeSession?.status).toBe("failed");
     expect(failedRuntimeSession?.error).toEqual({
@@ -303,7 +318,15 @@ describe("SessionHarness", () => {
     });
     const second = await limited.respond(started.id, "layer two");
     expect(second.status).toBe("waiting_for_answer");
-    await expectSessionError(limited.respond(started.id, "layer three"), "TURN_LIMIT");
+    const resumedWithDefaultLimit = new SessionHarness({
+      store,
+      runtime: limitedRuntime,
+      maxTurns: 8,
+    });
+    await expectSessionError(
+      resumedWithDefaultLimit.respond(started.id, "layer three"),
+      "TURN_LIMIT",
+    );
     const failed = limited.status(started.id);
     expect(failed.status).toBe("failed");
     expect(failed.error?.code).toBe("TURN_LIMIT");
@@ -362,13 +385,15 @@ describe("SessionHarness", () => {
 
   it("handles stop/status/list transitions and rejects overlapping state directories", async () => {
     const repo = fixtureRepo();
-    const repoStateDir = path.join(repo, ".smith-state");
-    const unsafe = makeHarness(new ScriptedRuntime([]), { stateDir: repoStateDir });
-    await expectSessionError(
-      unsafe.start({ source: "local", repository: repo, text: "Do not store inside repo." }),
-      "STATE_DIR_INVALID",
-    );
-    expect(existsSync(repoStateDir)).toBe(false);
+    for (const stateDirName of [".smith-state", "..state"]) {
+      const repoStateDir = path.join(repo, stateDirName);
+      const unsafe = makeHarness(new ScriptedRuntime([]), { stateDir: repoStateDir });
+      await expectSessionError(
+        unsafe.start({ source: "local", repository: repo, text: "Do not store inside repo." }),
+        "STATE_DIR_INVALID",
+      );
+      expect(existsSync(repoStateDir)).toBe(false);
+    }
     expect(readdirSync(repo)).toEqual(["README.md"]);
 
     const missingRepoHarness = makeHarness(new ScriptedRuntime([]));
@@ -381,17 +406,37 @@ describe("SessionHarness", () => {
       "REPOSITORY_NOT_FOUND",
     );
 
+    let now = new Date("2026-12-18T10:00:00.000Z");
     const runtime = new ScriptedRuntime([{ message: "Waiting.", question: { text: "Proceed?" } }]);
-    const harness = makeHarness(runtime);
+    const stateDir = tempDir("smith-state-");
+    const harness = makeHarness(runtime, { stateDir, clock: () => now });
     const waiting = await harness.start({
       source: "local",
       repository: repo,
       text: "Ask before continuing.",
     });
+    expect(waiting.updatedAt).toBe("2026-12-18T10:00:00.000Z");
     expect(harness.status(waiting.id).status).toBe("waiting_for_answer");
     expect(harness.list()).toHaveLength(1);
+
+    const copiedStateDir = path.join(repo, "copied-state");
+    mkdirSync(path.join(copiedStateDir, "sessions"), { recursive: true });
+    const copiedFile = path.join(copiedStateDir, "sessions", `${waiting.id}.json`);
+    copyFileSync(path.join(stateDir, "sessions", `${waiting.id}.json`), copiedFile);
+    const copiedBefore = readFileSync(copiedFile, "utf8");
+    const insideStore = new SessionStore({ stateDir: copiedStateDir });
+    const insideHarness = new SessionHarness({
+      store: insideStore,
+      runtime: new ScriptedRuntime([{ message: "Should not run." }]),
+    });
+    await expectSessionError(insideHarness.respond(waiting.id, "no"), "STATE_DIR_INVALID");
+    expectSyncSessionError(() => stopSession(insideStore, waiting.id), "STATE_DIR_INVALID");
+    expect(readFileSync(copiedFile, "utf8")).toBe(copiedBefore);
+
+    now = new Date("2026-12-18T10:05:00.000Z");
     const stopped = harness.stop(waiting.id);
     expect(stopped.status).toBe("stopped");
+    expect(stopped.updatedAt).toBe("2026-12-18T10:05:00.000Z");
     expect(stopped.pendingQuestion).toBeUndefined();
     expect(harness.stop(waiting.id)).toEqual(stopped);
     await expectSessionError(harness.respond(waiting.id, "no"), "INVALID_TRANSITION");
@@ -402,6 +447,6 @@ describe("SessionHarness", () => {
       repository: repo,
       text: "Complete this.",
     });
-    expect(() => doneHarness.stop(done.id)).toThrowError(SessionError);
+    expectSyncSessionError(() => doneHarness.stop(done.id), "INVALID_TRANSITION");
   });
 });

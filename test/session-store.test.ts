@@ -1,8 +1,19 @@
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_MAX_TURNS,
+  MAX_HISTORY_MESSAGES,
+  MAX_MESSAGE_CHARS,
   MAX_SESSION_FILE_BYTES,
   resolveStateDir,
   SessionError,
@@ -95,6 +106,7 @@ describe("SessionStore", () => {
     const created = store.create(request());
     expect(created.status).toBe("running");
     expect(created.turnCount).toBe(1);
+    expect(created.maxTurns).toBe(DEFAULT_MAX_TURNS);
     expect(created.version).toBe(1);
     expect(created.messages).toHaveLength(1);
     expect(created.messages[0]).toMatchObject({
@@ -157,10 +169,14 @@ describe("SessionStore", () => {
     );
     expect(store.load(created.id)).toEqual(created);
     expectSessionError(() => store.load("not-an-id"), "INVALID_SESSION_ID");
+    expectSessionError(() => store.load("../escape"), "INVALID_SESSION_ID");
+    expectSessionError(() => store.load(`${created.id}/extra`), "INVALID_SESSION_ID");
+    expectSessionError(() => store.load(""), "INVALID_SESSION_ID");
     expectSessionError(
       () => store.load("ses_00000000-0000-4000-8000-000000000099"),
       "SESSION_NOT_FOUND",
     );
+    expectSessionError(() => store.create(request(), { maxTurns: 0 }), "INVALID_OPTIONS");
   });
 
   it("fails closed on corrupt and oversized session files", () => {
@@ -171,18 +187,50 @@ describe("SessionStore", () => {
     });
     const created = store.create(request());
     const sessionsDir = path.join(stateDir, "sessions");
-    writeFileSync(path.join(sessionsDir, `${created.id}.json`), "{not json");
+    const sessionFile = path.join(sessionsDir, `${created.id}.json`);
+    writeFileSync(sessionFile, "{not json");
     expectSessionError(() => store.load(created.id), "SESSION_CORRUPT");
-    writeFileSync(
-      path.join(sessionsDir, `${created.id}.json`),
-      "x".repeat(MAX_SESSION_FILE_BYTES + 1),
-    );
+    expectSessionError(() => store.list(), "SESSION_CORRUPT");
+    writeFileSync(sessionFile, "x".repeat(MAX_SESSION_FILE_BYTES + 1));
     expectSessionError(() => store.load(created.id), "SESSION_OVERSIZED");
+    expectSessionError(() => store.list(), "SESSION_OVERSIZED");
 
-    writeFileSync(
-      path.join(sessionsDir, `${created.id}.json`),
-      JSON.stringify({ ...created, status: "waiting_for_answer" }),
-    );
+    writeFileSync(sessionFile, JSON.stringify({ ...created, status: "waiting_for_answer" }));
     expectSessionError(() => store.load(created.id), "SESSION_CORRUPT");
+
+    const symlinkStore = new SessionStore({
+      stateDir,
+      idFactory: () => "ses_00000000-0000-4000-8000-000000000002",
+    });
+    const linked = symlinkStore.create(request());
+    const linkedFile = path.join(sessionsDir, `${linked.id}.json`);
+    unlinkSync(linkedFile);
+    symlinkSync(sessionFile, linkedFile);
+    expectSessionError(() => symlinkStore.load(linked.id), "SESSION_CORRUPT");
+  });
+
+  it("rejects oversized serialized updates without changing the stored session", () => {
+    const stateDir = tempDir("smith-store-");
+    const store = new SessionStore({
+      stateDir,
+      idFactory: () => "ses_00000000-0000-4000-8000-000000000001",
+    });
+    const created = store.create(request());
+    expectSessionError(
+      () =>
+        store.update(created.id, (current) => ({
+          ...current,
+          messages: Array.from({ length: MAX_HISTORY_MESSAGES }, () => ({
+            id: "msg_1_user",
+            role: "user" as const,
+            kind: "request" as const,
+            text: "\u0000".repeat(MAX_MESSAGE_CHARS),
+            turn: 1,
+            createdAt: current.createdAt,
+          })),
+        })),
+      "SESSION_OVERSIZED",
+    );
+    expect(store.load(created.id)).toEqual(created);
   });
 });

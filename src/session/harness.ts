@@ -66,8 +66,13 @@ function resolveRepository(repository: string): string {
  * Stops a running or waiting session. Stopping an already stopped session is
  * idempotent; terminal done/failed sessions reject the transition.
  */
-export function stopSession(store: SessionStore, sessionId: string): SessionRecord {
+export function stopSession(
+  store: SessionStore,
+  sessionId: string,
+  clock: () => Date = () => new Date(),
+): SessionRecord {
   const current = store.load(sessionId);
+  assertStateDirOutsideRepository(store.stateDir, current.repository);
   if (current.status === "stopped") return current;
   if (current.status !== "running" && current.status !== "waiting_for_answer") {
     throw new SessionError(
@@ -75,7 +80,7 @@ export function stopSession(store: SessionStore, sessionId: string): SessionReco
       `Cannot stop session ${current.id} in status ${current.status}`,
     );
   }
-  const updatedAt = new Date().toISOString();
+  const updatedAt = clock().toISOString();
   return store.update(sessionId, (session) => ({
     ...session,
     status: "stopped",
@@ -120,7 +125,7 @@ export class SessionHarness {
     }
     const repository = resolveRepository(parsed.data.repository);
     assertStateDirOutsideRepository(this.store.stateDir, repository);
-    const session = this.store.create({ ...parsed.data, repository });
+    const session = this.store.create({ ...parsed.data, repository }, { maxTurns: this.maxTurns });
     return await this.executeTurn(session, {
       history: [],
       userMessage: parsed.data.text,
@@ -137,13 +142,15 @@ export class SessionHarness {
       );
     }
     const current = this.store.load(sessionId);
+    assertStateDirOutsideRepository(this.store.stateDir, current.repository);
     if (current.status !== "waiting_for_answer") {
       throw new SessionError(
         "INVALID_TRANSITION",
         `Session ${current.id} is not waiting for an answer (status: ${current.status})`,
       );
     }
-    if (current.turnCount >= this.maxTurns) {
+    const effectiveMaxTurns = Math.min(current.maxTurns, this.maxTurns);
+    if (current.turnCount >= effectiveMaxTurns) {
       const now = this.clock().toISOString();
       this.store.update(current.id, (session) => ({
         ...session,
@@ -151,13 +158,13 @@ export class SessionHarness {
         pendingQuestion: undefined,
         error: {
           code: "TURN_LIMIT",
-          message: `Turn limit reached (${this.maxTurns})`,
+          message: `Turn limit reached (${effectiveMaxTurns})`,
         },
         updatedAt: now,
       }));
       throw new SessionError(
         "TURN_LIMIT",
-        `Session ${current.id} reached the turn limit (${this.maxTurns})`,
+        `Session ${current.id} reached the turn limit (${effectiveMaxTurns})`,
       );
     }
     if (current.pendingQuestion === undefined) {
@@ -197,7 +204,7 @@ export class SessionHarness {
 
   /** Stops a running or waiting session. */
   stop(sessionId: string): SessionRecord {
-    return stopSession(this.store, sessionId);
+    return stopSession(this.store, sessionId, this.clock);
   }
 
   /** Loads one session record by id. */
@@ -233,10 +240,10 @@ export class SessionHarness {
     let raw: unknown;
     try {
       raw = await this.runtime.runTurn(input);
-    } catch (error) {
+    } catch {
       const message = "Agent runtime failed";
       this.failSession(session.id, "RUNTIME_ERROR", message);
-      throw new SessionError("RUNTIME_ERROR", message, { cause: error });
+      throw new SessionError("RUNTIME_ERROR", message);
     }
     const parsed = TurnEnvelopeSchema.safeParse(raw);
     if (!parsed.success) {
