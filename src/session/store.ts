@@ -86,11 +86,20 @@ function realPathFor(target: string): string {
   }
 }
 
+function isInsideDirectory(parentReal: string, targetReal: string): boolean {
+  const relative = path.relative(parentReal, targetReal);
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
 /**
- * Rejects a state directory located inside the target repository.
+ * Rejects a state directory or its sessions subdirectory located inside the
+ * target repository.
  *
- * Throws `SessionError("STATE_DIR_INVALID")` when the resolved state directory
- * is the repository itself or one of its descendants.
+ * Throws `SessionError("STATE_DIR_INVALID")` when resolved state storage is the
+ * repository itself or one of its descendants.
  */
 export function assertStateDirOutsideRepository(stateDir: string, repository: string): void {
   let repoReal: string;
@@ -99,13 +108,11 @@ export function assertStateDirOutsideRepository(stateDir: string, repository: st
   } catch {
     throw new SessionError("REPOSITORY_NOT_FOUND", "Repository path is not an existing directory");
   }
-  const stateReal = realPathFor(stateDir);
-  const relative = path.relative(repoReal, stateReal);
-  const inside =
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-  if (inside) {
-    throw new SessionError("STATE_DIR_INVALID", "State directory must be outside the repository");
+  const candidates = [stateDir, path.join(stateDir, "sessions")];
+  for (const candidate of candidates) {
+    if (isInsideDirectory(repoReal, realPathFor(candidate))) {
+      throw new SessionError("STATE_DIR_INVALID", "State directory must be outside the repository");
+    }
   }
 }
 

@@ -396,6 +396,22 @@ describe("SessionHarness", () => {
     }
     expect(readdirSync(repo)).toEqual(["README.md"]);
 
+    const parentStateDir = tempDir("smith-state-");
+    const repoAtSessionsDir = path.join(parentStateDir, "sessions");
+    mkdirSync(repoAtSessionsDir, { recursive: true });
+    const sessionsInsideHarness = makeHarness(new ScriptedRuntime([]), {
+      stateDir: parentStateDir,
+    });
+    await expectSessionError(
+      sessionsInsideHarness.start({
+        source: "local",
+        repository: repoAtSessionsDir,
+        text: "Do not place sessions storage in the repo.",
+      }),
+      "STATE_DIR_INVALID",
+    );
+    expect(readdirSync(repoAtSessionsDir)).toEqual([]);
+
     const missingRepoHarness = makeHarness(new ScriptedRuntime([]));
     await expectSessionError(
       missingRepoHarness.start({
