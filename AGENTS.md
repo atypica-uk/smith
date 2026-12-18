@@ -1,9 +1,9 @@
 # Agent Instructions
 
 Smith is an engineering task agent built on Foundry. This file is for anyone —
-human or agent — changing the repository. `CONTRIBUTING.md` (to be added with
-the package/tooling) will hold the full contribution commands and checklist;
-this file holds the governance rules that are easy to lose.
+human or agent — changing the repository. `CONTRIBUTING.md` holds the full
+contribution commands and checklist; this file holds the governance rules that
+are easy to lose.
 
 ## Work in small, reviewable chunks
 
@@ -84,14 +84,13 @@ Rules:
 
 ## Definition of done
 
-Smith is currently a planning/POC repository with no package toolchain or CI
-yet. A change is ready to merge when:
+A change is ready to merge when:
 
 - [ ] Documentation/issue changes are accurate, links resolve, and they do not
       claim nonexistent commands, files, checks or integrations.
 - [ ] Any code/tooling change runs the full checks documented in
-      `CONTRIBUTING.md` (once present); while bootstrapping tooling, add the
-      check definitions and CI in the same PR or an earlier landed PR.
+      `CONTRIBUTING.md` (`mise run check`, covering format check, lint,
+      typecheck, offline tests, build and docs links); CI runs them offline.
 - [ ] Behaviour changes have tests; public API exports have JSDoc; affected
       docs and examples are updated.
 - [ ] No credentials, `.env` files, generated secrets, machine-specific paths,
@@ -121,7 +120,7 @@ yet. A change is ready to merge when:
   config, prompts, logs, payloads or agent containers. Host code owns side
   effects, approvals and audit. Do not load arbitrary plugin packages from
   PR-controlled or repository config.
-- When present, design records under `docs/superpowers/specs/` and
+- Design records under `docs/superpowers/specs/` and
   `docs/superpowers/plans/` are dated history: do not rewrite them to hide
   history; add a new dated spec instead.
 - Smith's domain is engineering tasks in a repository (feature requests, bug
@@ -132,13 +131,18 @@ yet. A change is ready to merge when:
 ## Where things live
 
 - `README.md` — project overview and links to the collective roadmap.
-- `AGENTS.md` — these rules.
-- `docs/followups.md` — tracked known gaps/follow-ups not scheduled yet.
+- `AGENTS.md` — these rules; `CONTRIBUTING.md` — setup and checks.
+- `src/` — library/CLI code (currently the P0.1 CLI scaffold); `test/` —
+  offline vitest tests; `scripts/` — repository checks; `.github/` — CI and PR
+  template.
+- `docs/superpowers/specs/` and `docs/superpowers/plans/` — dated design
+  records and implementation plans; `docs/followups.md` — tracked known gaps/
+  follow-ups not scheduled yet.
+- `mise.toml` — pinned toolchain and task definitions; `dist/` and
+  `node_modules/` are generated/gitignored.
 - Collective roadmap/issue tree: https://github.com/atypica-uk/smith/issues/1
 - Related projects/repos: `atypica-uk/foundry` (runtime and shared host kit),
   `atypica-uk/assay` (reference Foundry app and reusable host/GitHub patterns),
   `atypica-uk/foundry-plugins` (first-party plugins such as APM/context
   adapters). Issues for cross-cutting facets live in the repo where the work
   belongs and are linked from Smith #1.
-- Future package layout (`src/`, `test/`, `scripts/`, `.github/`, `docs/`) will
-  be recorded here and in `CONTRIBUTING.md` when scaffolding lands.

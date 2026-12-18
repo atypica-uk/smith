@@ -7,9 +7,10 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** planning and initial POC. See the collective parent issue for
-fundamentals, milestones and linked work across Foundry, Assay,
-foundry-plugins and Smith:
+**Status:** early P0 scaffold. The CLI currently exposes only `--help` and
+`--version`; session, skill/tool, environment and agent behavior arrive in later
+P0 slices. See the collective parent issue for fundamentals, milestones and
+linked work across Foundry, Assay, foundry-plugins and Smith:
 
 - [Smith fundamentals and collective roadmap](https://github.com/atypica-uk/smith/issues/1)
 
@@ -29,7 +30,12 @@ foundry-plugins and Smith:
   issue template or a single staged workflow; the host harness supplies trust,
   repo environment/checks, action approval/audit and bounded execution.
 
-No code or supported configuration exists yet; the roadmap issue tracks the
-workstreams and their repositories. Contributions and agent changes follow
-[AGENTS.md](AGENTS.md) (small phased PRs, independent review and tracked
-follow-ups); known gaps live in [docs/followups.md](docs/followups.md).
+## Development
+
+Setup, checks and contribution flow are documented in
+[CONTRIBUTING.md](CONTRIBUTING.md). Offline checks run with `mise run check`;
+no models, credentials or network access are required.
+
+Contributions and agent changes follow [AGENTS.md](AGENTS.md) (small phased PRs,
+independent review and tracked follow-ups); known gaps live in
+[docs/followups.md](docs/followups.md).

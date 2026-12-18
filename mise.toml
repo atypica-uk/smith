@@ -1,0 +1,30 @@
+[tools]
+node = "26.14"
+pnpm = "9"
+
+[tasks.install]
+run = "pnpm install"
+
+[tasks.test]
+run = "pnpm exec vitest run"
+
+[tasks.typecheck]
+run = "pnpm exec tsc --noEmit"
+
+[tasks.lint]
+run = "pnpm exec biome lint ."
+
+[tasks.format-check]
+run = "pnpm exec biome format ."
+
+[tasks.format]
+run = "pnpm exec biome format --write ."
+
+[tasks.build]
+run = "pnpm exec tsup"
+
+[tasks.docs-check]
+run = "node scripts/check-docs.mjs"
+
+[tasks.check]
+run = "pnpm run check"
