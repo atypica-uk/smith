@@ -121,9 +121,9 @@ yet. A change is ready to merge when:
   config, prompts, logs, payloads or agent containers. Host code owns side
   effects, approvals and audit. Do not load arbitrary plugin packages from
   PR-controlled or repository config.
-- Design records under `docs/superpowers/specs/` and `docs/superpowers/plans/`
-  are dated history: do not rewrite them to hide history; add a new dated spec
-  instead.
+- When present, design records under `docs/superpowers/specs/` and
+  `docs/superpowers/plans/` are dated history: do not rewrite them to hide
+  history; add a new dated spec instead.
 - Smith's domain is engineering tasks in a repository (feature requests, bug
   fixes, maintenance, exception/incident triage). Reuse Foundry primitives and
   shared host/integration mechanics; do not fork them into Smith-specific
