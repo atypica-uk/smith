@@ -42,10 +42,12 @@ node dist/cli.js list
 
 ## CLI (P0.2)
 
-The P0.2 CLI is a local dry-run walking skeleton. It accepts a free-form request
-text (no issue template) plus a local repository path and drives it through a
-JSON scripted runtime double; no real model or repository tools are invoked
-yet. A script file is a JSON array of turn envelopes indexed by turn number:
+The CLI is a local dry-run task runner. It accepts a free-form request text (no
+issue template) plus a local repository path and supports two mutually
+exclusive runtime modes: the deterministic JSON scripted runtime double
+(`--script`) for offline tests/demos, and the live Foundry runtime (`--live`)
+for opt-in real-model local dry runs. A script file is a JSON array of turn
+envelopes indexed by turn number:
 
 ```json
 [
@@ -75,6 +77,44 @@ prints the full session record or session list. A question envelope pauses the
 session as `waiting_for_answer`, and `respond` resumes it with the follow-up and
 bounded prior context. Unknown options/actions, malformed envelopes and invalid
 state transition fail closed with clear errors.
+
+### Live Foundry CLI (P1.1)
+
+Pass `--live` instead of `--script` to `run` or `respond` to drive a turn
+through the real `FoundryAgentRuntime` and `SessionHarness`. Live model/provider
+calls are opt-in and never made by offline checks or CI tests; offline tests
+exercise the live CLI wiring with an injected engine factory. The default local
+model env is Ollama (`SMITH_MODEL_PROVIDER`, `SMITH_MODEL_ID`); hosted providers
+use host-held provider credentials from the environment (never prompts, session
+records or output):
+
+```sh
+# Read-only question against a trusted local fixture:
+node dist/cli.js run --repo /path/to/checkout   --request "What does src/value.mjs export?" --live   --model-provider ollama --model-id qwen4:35b-a3b-128k   --workspace-parent /path/outside/repo --state-dir /path/outside/repo/state --json
+
+# Dry-run change with host-supplied checks and scoped write tools:
+node dist/cli.js run --repo /path/to/checkout   --request "Fix the failing check and request publish_change." --live   --env-config /path/to/environment.json --allow-write   --workspace-parent /path/outside/repo --state-dir /path/outside/repo/state
+
+# Resume a waiting live session; flags apply to this invocation only:
+node dist/cli.js respond <session-id> --message "Use src/value.mjs" --live   --env-config /path/to/environment.json --allow-write   --state-dir /path/outside/repo/state
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--live` / `--script <file>` | Exactly one runtime mode; passing both or neither is a usage error. |
+| `--env-config <path>` | Explicit host-supplied strict environment config for setup/checks; invalid/missing files fail before session creation. Live-only. |
+| `--workspace-parent <dir>` | Existing directory outside the repository/state where disposable live workspaces are created (`run` only; rejected on `respond`). Live-only. |
+| `--model-provider <id>` / `--model-id <id>` | Per-invocation Foundry model policy overrides for `run`/`respond` (otherwise `SMITH_MODEL_PROVIDER`/`SMITH_MODEL_ID` or defaults). Live-only. |
+| `--allow-write` | Enables scoped `edit`/`write` tools for that live turn; default false (read-only). Per invocation, never persisted/widened in session state. Live-only. |
+
+Without `--env-config`, live mode generates a schema-valid setup-only host
+environment (`setup: node -e ""`) so the disposable workspace exists and
+read-only/answer/investigation works; it defines no check groups, so a
+`publish_change` request resolves `blocked` with reason `no_checks`. Supply an
+explicit environment config with configured checks/gates for dry-run change
+verification. Live mode remains embedded Foundry against a **trusted local
+fixture**, not a sandbox; it has no GitHub/APM/remote write actions and still
+cleans up only via explicit workspace removal/state cleanup (FUP-4/FUP-5).
 
 ## Skills, tools and capabilities (P0.3)
 

@@ -7,13 +7,17 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** P0 flexible dry-run vertical slice complete. The harness includes
-a real `FoundryAgentRuntime` (model policy/budget config, custom Smith tools
-plus skill loading via Code Mode, bounded prompt/history, structured turn
-envelopes) alongside the deterministic scripted runtime double used in offline
-tests. The CLI supports local dry-run `run`, `respond`, `status`, `list` and
-`stop` commands; durable sessions store bounded, strictly validated records
-under a private host state directory. Built-in markdown skills, a host-owned
+**Status:** P0 flexible dry-run vertical slice complete; P1 in progress (live
+local CLI runner added; approvals/steering, GitHub events/actions and P1
+evaluation remain next). The harness includes a real `FoundryAgentRuntime`
+(model policy/budget config, custom Smith tools plus skill loading via Code
+Mode, bounded prompt/history, structured turn envelopes) alongside the
+deterministic scripted runtime double used in offline tests. The CLI supports
+local dry-run `run`, `respond`, `status`, `list` and `stop` commands; `run` and
+`respond` support scripted mode and an opt-in live Foundry mode with explicit
+environment, workspace, model and write-policy flags (real model calls stay
+opt-in). Durable sessions store bounded, strictly validated records under a
+private host state directory. Built-in markdown skills, a host-owned
 workspace-confined tool registry, capability policy/audit, disposable fixture
 workspaces, configured checks, diff capture, dry-run action results, bounded
 repair feedback and the P0 evaluation seed (property-based scenario corpus,
@@ -47,8 +51,10 @@ foundry-plugins and Smith:
 Setup, checks and contribution flow are documented in
 [CONTRIBUTING.md](CONTRIBUTING.md). Offline checks run with `mise run check`;
 no models, credentials or network access are required. The CLI uses a JSON
-scripted turn fixture for the offline runtime double; see
-[CONTRIBUTING.md](CONTRIBUTING.md#cli-p02) for commands and the fixture format.
+scripted turn fixture for the offline runtime double and supports opt-in live
+Foundry dry runs (`--live`); see
+[CONTRIBUTING.md](CONTRIBUTING.md#cli-p02) for commands, live flags and the
+fixture format.
 The deterministic evaluation corpus runs in `mise run test` and via
 `mise run evaluate-p0`; see [docs/evaluation.md](docs/evaluation.md). The
 opt-in real-model smoke is `SMITH_LIVE=1 mise run live-smoke` (see
