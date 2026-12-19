@@ -62,7 +62,7 @@ Options:
   --script <path>         JSON array of scripted runtime turn envelopes (run/respond)
   --live                  Use the real Foundry runtime (run/respond)
   --env-config <path>     Host-supplied environment config for live runs/checks
-  --workspace-parent <dir> Parent directory for disposable live workspaces
+  --workspace-parent <dir> Parent directory for disposable live workspaces (run)
   --model-provider <id>   Model provider override for live mode (also SMITH_MODEL_PROVIDER)
   --model-id <id>         Model id override for live mode (also SMITH_MODEL_ID)
   --allow-write           Allow scoped write/edit tools in live turns (default false)
@@ -403,6 +403,9 @@ async function runRespond(
   const sessionId = singlePositional(parsed.positionals, "session id");
   const message = requiredValue(parsed.flags, "--message");
   const runtimeMode = selectRuntimeMode(parsed.flags);
+  if (optionalValue(parsed.flags, "--workspace-parent") !== undefined) {
+    throw new CliUsageError("Option --workspace-parent is only valid for run");
+  }
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
   const runtime: AgentRuntime =
     runtimeMode === "live"

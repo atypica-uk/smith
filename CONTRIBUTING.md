@@ -80,12 +80,13 @@ state transition fail closed with clear errors.
 
 ### Live Foundry CLI (P1.1)
 
-Pass `--live` instead of `--script` to run a turn through the real
-`FoundryAgentRuntime` and `SessionHarness`. Live runs are opt-in, use
-local/remote model provider traffic and are never exercised by offline checks or
-CI tests. The default local model env is Ollama (`SMITH_MODEL_PROVIDER`,
-`SMITH_MODEL_ID`); hosted providers use host-held provider credentials from the
-environment (never prompts, session records or output):
+Pass `--live` instead of `--script` to `run` or `respond` to drive a turn
+through the real `FoundryAgentRuntime` and `SessionHarness`. Live model/provider
+calls are opt-in and never made by offline checks or CI tests; offline tests
+exercise the live CLI wiring with an injected engine factory. The default local
+model env is Ollama (`SMITH_MODEL_PROVIDER`, `SMITH_MODEL_ID`); hosted providers
+use host-held provider credentials from the environment (never prompts, session
+records or output):
 
 ```sh
 # Read-only question against a trusted local fixture:
@@ -102,8 +103,8 @@ node dist/cli.js respond <session-id> --message "Use src/value.mjs" --live   --e
 | --- | --- |
 | `--live` / `--script <file>` | Exactly one runtime mode; passing both or neither is a usage error. |
 | `--env-config <path>` | Explicit host-supplied strict environment config for setup/checks; invalid/missing files fail before session creation. Live-only. |
-| `--workspace-parent <dir>` | Existing directory outside the repository/state where disposable live workspaces are created. Live-only. |
-| `--model-provider <id>` / `--model-id <id>` | Per-invocation Foundry model policy overrides (otherwise `SMITH_MODEL_PROVIDER`/`SMITH_MODEL_ID` or defaults). Live-only. |
+| `--workspace-parent <dir>` | Existing directory outside the repository/state where disposable live workspaces are created (`run` only; rejected on `respond`). Live-only. |
+| `--model-provider <id>` / `--model-id <id>` | Per-invocation Foundry model policy overrides for `run`/`respond` (otherwise `SMITH_MODEL_PROVIDER`/`SMITH_MODEL_ID` or defaults). Live-only. |
 | `--allow-write` | Enables scoped `edit`/`write` tools for that live turn; default false (read-only). Per invocation, never persisted/widened in session state. Live-only. |
 
 Without `--env-config`, live mode generates a schema-valid setup-only host

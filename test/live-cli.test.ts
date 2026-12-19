@@ -9,7 +9,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { FoundryConfig, RunInput, ToolDescriptor } from "@atypica/foundry";
+import {
+  type FoundryConfig,
+  FoundryError,
+  type RunInput,
+  type ToolDescriptor,
+} from "@atypica/foundry";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type CliContext,
@@ -187,6 +192,7 @@ describe("live CLI runner", () => {
   it("uses a setup-only no-check environment by default and blocks publish with no_checks", async () => {
     const repo = fixtureRepo();
     const stateDir = tempDir("smith-live-cli-state-");
+    const workspaceParent = tempDir("smith-live-cli-workspaces-");
     const fake = fakeEngineFactory(() => ({
       message: "Requesting publish without a configured check.",
       actionRequests: [{ kind: "publish_change", summary: "Publish without checks" }],
@@ -200,6 +206,8 @@ describe("live CLI runner", () => {
         "--request",
         "Request publish.",
         "--live",
+        "--workspace-parent",
+        workspaceParent,
         "--state-dir",
         stateDir,
         "--json",
@@ -529,5 +537,191 @@ describe("live CLI runner", () => {
     expect(help.stdout).toContain("--live");
     expect(help.stdout).toContain("--env-config");
     expect(help.stdout).toContain("--allow-write");
+
+    const invalidWorkspaceParentOnRespond = await invoke(
+      [
+        "respond",
+        "ses_00000000-0000-4000-8000-000000000001",
+        "--message",
+        "x",
+        "--live",
+        "--workspace-parent",
+        tempDir("smith-live-cli-ignored-parent-"),
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      { env: {}, engineFactory: fake.factory },
+    );
+    expect(invalidWorkspaceParentOnRespond.code).toBe(1);
+    expect(invalidWorkspaceParentOnRespond.stderr).toContain(
+      "Option --workspace-parent is only valid for run",
+    );
+  }, 30_000);
+
+  it("gives explicit model flags precedence over env for both run and respond", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-live-cli-state-");
+    const workspaceParent = tempDir("smith-live-cli-workspaces-");
+    const fake = fakeEngineFactory((call) => {
+      if (call.input.prompt.includes("Which model?")) {
+        return { message: "Resolved with explicit flags." };
+      }
+      return {
+        message: "Need one follow-up.",
+        question: { text: "Which model?" },
+      };
+    });
+    const context: CliContext = {
+      env: { SMITH_MODEL_PROVIDER: "env-provider", SMITH_MODEL_ID: "env-model" },
+      engineFactory: fake.factory,
+    };
+    const started = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "Run with flag models.",
+        "--live",
+        "--model-provider",
+        "flag-provider",
+        "--model-id",
+        "flag-model",
+        "--workspace-parent",
+        workspaceParent,
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      context,
+    );
+    expect(started.code).toBe(0);
+    const waiting = JSON.parse(started.stdout) as SessionRecord;
+    expect(waiting.status).toBe("waiting_for_answer");
+    expect(fake.calls[0]?.config.modelPolicy.tiers.balanced).toEqual({
+      providerID: "flag-provider",
+      modelID: "flag-model",
+    });
+
+    const responded = await invoke(
+      [
+        "respond",
+        waiting.id,
+        "--message",
+        "Use the respond flags.",
+        "--live",
+        "--model-provider",
+        "flag-provider-2",
+        "--model-id",
+        "flag-model-2",
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      context,
+    );
+    expect(responded.code).toBe(0);
+    expect(JSON.parse(responded.stdout)).toMatchObject({ status: "done", turnCount: 2 });
+    expect(fake.calls[1]?.config.modelPolicy.tiers.balanced).toEqual({
+      providerID: "flag-provider-2",
+      modelID: "flag-model-2",
+    });
+  }, 30_000);
+
+  it("maps invalid model/budget configuration and engine failures to safe CLI errors", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-live-cli-state-");
+    const workspaceParent = tempDir("smith-live-cli-workspaces-");
+    const secret = "secret-token-should-not-leak";
+    const fake = fakeEngineFactory(() => ({ message: "unused" }));
+
+    const invalidModel = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "x",
+        "--live",
+        "--workspace-parent",
+        workspaceParent,
+        "--state-dir",
+        stateDir,
+      ],
+      {
+        env: { SMITH_MODEL_PROVIDER: " ", SMITH_TEST_SECRET: secret },
+        engineFactory: fake.factory,
+      },
+    );
+    expect(invalidModel.code).toBe(1);
+    expect(invalidModel.stderr).toContain("Error: SMITH_MODEL_PROVIDER must not be empty");
+    expect(invalidModel.stderr).not.toContain(secret);
+
+    const invalidBudget = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "x",
+        "--live",
+        "--workspace-parent",
+        workspaceParent,
+        "--state-dir",
+        stateDir,
+      ],
+      {
+        env: { SMITH_MAX_TURNS: "0", SMITH_TEST_SECRET: secret },
+        engineFactory: fake.factory,
+      },
+    );
+    expect(invalidBudget.code).toBe(1);
+    expect(invalidBudget.stderr).toContain("Error: SMITH_MAX_TURNS must be between 1 and 64");
+    expect(invalidBudget.stderr).not.toContain(secret);
+
+    const failingEngine = fakeEngineFactory(() => {
+      throw new FoundryError({ code: "BUDGET_EXCEEDED", message: secret });
+    });
+    const runFailed = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "x",
+        "--live",
+        "--workspace-parent",
+        workspaceParent,
+        "--state-dir",
+        stateDir,
+      ],
+      { env: {}, engineFactory: failingEngine.factory },
+    );
+    expect(runFailed.code).toBe(1);
+    expect(runFailed.stderr).toContain("Error: Foundry run failed (BUDGET_EXCEEDED)");
+    expect(runFailed.stderr).not.toContain(secret);
+
+    const failingBoot: FoundryEngineFactory = async () => {
+      throw new Error(secret);
+    };
+    const bootFailed = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "x",
+        "--live",
+        "--workspace-parent",
+        workspaceParent,
+        "--state-dir",
+        stateDir,
+      ],
+      { env: {}, engineFactory: failingBoot },
+    );
+    expect(bootFailed.code).toBe(1);
+    expect(bootFailed.stderr).toContain("Error: Unable to start Foundry runtime");
+    expect(bootFailed.stderr).not.toContain(secret);
   }, 30_000);
 });

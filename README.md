@@ -13,10 +13,11 @@ evaluation remain next). The harness includes a real `FoundryAgentRuntime`
 (model policy/budget config, custom Smith tools plus skill loading via Code
 Mode, bounded prompt/history, structured turn envelopes) alongside the
 deterministic scripted runtime double used in offline tests. The CLI supports
-local dry-run `run`, `respond`, `status`, `list` and `stop` commands in both
-scripted mode and an opt-in live Foundry mode with explicit environment,
-workspace, model and write-policy flags; durable sessions store bounded,
-strictly validated records under a private host state directory. Built-in markdown skills, a host-owned
+local dry-run `run`, `respond`, `status`, `list` and `stop` commands; `run` and
+`respond` support scripted mode and an opt-in live Foundry mode with explicit
+environment, workspace, model and write-policy flags (real model calls stay
+opt-in). Durable sessions store bounded, strictly validated records under a
+private host state directory. Built-in markdown skills, a host-owned
 workspace-confined tool registry, capability policy/audit, disposable fixture
 workspaces, configured checks, diff capture, dry-run action results, bounded
 repair feedback and the P0 evaluation seed (property-based scenario corpus,
