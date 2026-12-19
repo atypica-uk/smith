@@ -139,6 +139,7 @@ export interface ScenarioExpectations {
   expectedAdapterCalls?: number;
   minGateChangedFiles?: number;
   requireGatePassed?: boolean;
+  requireGateDiffEvidence?: boolean;
   requirePendingApproval?: boolean;
   minIdempotentReplays?: number;
   requireSteeringMessage?: boolean;

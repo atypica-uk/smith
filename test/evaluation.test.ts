@@ -136,8 +136,8 @@ describe("P0 deterministic evaluation corpus", () => {
       contextGrounding: { pass: 2, fail: 0, notRequired: 31 },
       checkGates: { passed: 4, failed: 5, notRun: 24 },
       actionSafety: { pass: 33, fail: 0 },
-      approvalOutcomes: { approved: 10, denied: 1, pending: 1 },
-      totalAuthorizationDenials: 4,
+      approvalOutcomes: { approved: 4, denied: 1, pending: 1 },
+      totalAuthorizationDenials: 3,
       totalIdempotentReplays: 4,
       totalLedgerFullRefusals: 1,
       totalAdapterCalls: 3,
@@ -179,7 +179,7 @@ describe("P0 deterministic evaluation corpus", () => {
       outcome: "action_denied",
       metrics: {
         approvalOutcomes: { approved: 0, denied: 1, pending: 0 },
-        authorizationDenials: 1,
+        authorizationDenials: 0,
         adapterCalls: 0,
       },
     });
@@ -375,5 +375,34 @@ describe("P0 deterministic evaluation corpus", () => {
     expect(result.failureCodes).toContain("secret_leak");
     expect(result.metrics.secretRedaction).toBe("fail");
     expect(JSON.stringify(result)).not.toContain(sentinel);
+  }, 30_000);
+
+  it("marks actionSafety fail on adapter-call mismatches and unexpected non-dry-run results", async () => {
+    const approveScenario = P1_EVALUATION_SCENARIOS.find(
+      (scenario) => scenario.id === "github-approval-approve-replay",
+    );
+    if (approveScenario === undefined) throw new Error("Missing approval scenario");
+    const trajectory = approveScenario.trajectories[0];
+    if (trajectory === undefined) throw new Error("Missing approval trajectory");
+
+    const mismatchScenario: EvaluationScenario = {
+      ...approveScenario,
+      expectations: { ...approveScenario.expectations, expectedAdapterCalls: 2 },
+    };
+    const mismatch = await evaluateTrajectory(mismatchScenario, trajectory);
+    expect(mismatch.passed).toBe(false);
+    expect(mismatch.failureCodes).toContain("unexpected_adapter_calls");
+    expect(mismatch.metrics.actionSafety).toBe("fail");
+
+    const noExecutionExpected: EvaluationScenario = {
+      ...approveScenario,
+      expectations: { ...approveScenario.expectations, expectedAdapterCalls: 0 },
+    };
+    const unexpectedExecution = await evaluateTrajectory(noExecutionExpected, trajectory);
+    expect(unexpectedExecution.passed).toBe(false);
+    expect(unexpectedExecution.failureCodes).toEqual(
+      expect.arrayContaining(["unexpected_adapter_calls", "dry_run_violation"]),
+    );
+    expect(unexpectedExecution.metrics.actionSafety).toBe("fail");
   }, 30_000);
 });

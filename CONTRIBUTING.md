@@ -382,7 +382,7 @@ privacy-safe P0+P1 JSON baseline from `scripts/evaluate-p1.mjs`. Reports contain
 only scenario/trajectory ids, fixed outcomes/statuses, failure codes and
 numeric/bool metrics—never prompts, messages, paths, check output, tool
 inputs/outputs, diffs or secrets. Full P0+P1 baseline metrics (33/33 pass;
-approval outcomes 10/1/1 approved/denied/pending; 4 authorization denials, 4
+approval outcomes 4/1/1 approved/denied/pending; 3 authorization denials, 4
 idempotent replays, 1 ledger-full refusal, 3 adapter calls, 2 context-grounding
 passes, 1 redaction pass), P1 scenario details and negative controls are
 documented in [docs/evaluation.md](docs/evaluation.md). Live model evaluation

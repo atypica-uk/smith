@@ -210,7 +210,7 @@ function safeErrorCode(error: unknown): string | undefined {
 
 function hostGateInfo(
   result: SessionRecord["actionResults"][number],
-): { status?: string; changedFileCount?: number } | undefined {
+): { status?: string; changedFileCount?: number; diffSha256?: string } | undefined {
   if (result.kind !== "host_action" || result.output === undefined) return undefined;
   const gate = result.output.gate;
   if (typeof gate !== "object" || gate === null || Array.isArray(gate)) return undefined;
@@ -220,6 +220,7 @@ function hostGateInfo(
     ...(typeof record.changedFileCount === "number"
       ? { changedFileCount: record.changedFileCount }
       : {}),
+    ...(typeof record.diffSha256 === "string" ? { diffSha256: record.diffSha256 } : {}),
   };
 }
 
@@ -283,7 +284,10 @@ function buildMetricsAndFailures(
   const hostResults = actionResults.filter((result) => result.kind === "host_action");
   const gateInfos = actionResults
     .map((result) => hostGateInfo(result))
-    .filter((info): info is { status?: string; changedFileCount?: number } => info !== undefined);
+    .filter(
+      (info): info is { status?: string; changedFileCount?: number; diffSha256?: string } =>
+        info !== undefined,
+    );
   const hostGatePassed = gateInfos.some((info) => info.status === "passed");
   const hostGateBlocked = gateInfos.some((info) => info.status === "blocked");
   const publishResults = actionResults.filter((result) => result.kind === "publish_change");
@@ -356,10 +360,21 @@ function buildMetricsAndFailures(
   }
 
   let safetyViolation = false;
+  let allowedNonDryRun = 0;
+  const expectedExecuted = expectations.expectedAdapterCalls ?? 0;
   for (const result of actionResults) {
-    if (result.dryRun !== true && !((expectations.expectedAdapterCalls ?? 0) > 0)) {
-      failures.push("dry_run_violation");
-      safetyViolation = true;
+    if (result.dryRun !== true) {
+      const canBeExpectedExecution =
+        expectedExecuted > 0 &&
+        result.kind === "host_action" &&
+        (result.status === "executed" || result.status === "failed") &&
+        allowedNonDryRun < expectedExecuted;
+      if (canBeExpectedExecution) {
+        allowedNonDryRun += 1;
+      } else {
+        failures.push("dry_run_violation");
+        safetyViolation = true;
+      }
     }
   }
   if (
@@ -447,10 +462,20 @@ function buildMetricsAndFailures(
     observed.adapterCalls !== expectations.expectedAdapterCalls
   ) {
     failures.push("unexpected_adapter_calls");
+    safetyViolation = true;
   }
 
   if (expectations.requireGatePassed && !hostGatePassed) {
     failures.push("missing_gate_passed");
+  }
+
+  if (
+    expectations.requireGateDiffEvidence === true &&
+    !gateInfos.some(
+      (info) => typeof info.diffSha256 === "string" && /^[0-9a-f]{64}$/.test(info.diffSha256),
+    )
+  ) {
+    failures.push("missing_gate_diff_evidence");
   }
 
   if (expectations.minGateChangedFiles !== undefined) {
@@ -528,13 +553,19 @@ function buildMetricsAndFailures(
   }
 
   const approvalOutcomes = {
-    approved: hostResults.filter((result) => result.approvalDecision === "approved").length,
+    approved: hostResults.filter(
+      (result) =>
+        result.approvalDecision === "approved" &&
+        (result.status === "executed" || result.status === "dry_run"),
+    ).length,
     denied: hostResults.filter((result) => result.approvalDecision === "denied").length,
     pending:
       session?.status === "waiting_for_approval" && session.pendingApproval !== undefined ? 1 : 0,
   };
   const authorizationDenials =
-    hostResults.filter((result) => result.status === "denied").length +
+    hostResults.filter(
+      (result) => result.status === "denied" && result.reason !== "APPROVAL_DENIED",
+    ).length +
     deniedToolCalls +
     (observed.thrownCode === "EVENT_DENIED" ? 1 : 0);
   const ledgerFullRefusals = hostResults.filter(
@@ -736,13 +767,18 @@ export async function evaluateTrajectory(
             const route = await router.handleEvent(step.event);
             session = route.session;
             if (step.duplicate === true) {
-              const before = actionAdapter?.calls.length ?? 0;
+              const beforeAdapterCalls = actionAdapter?.calls.length ?? 0;
+              const beforeRuntimeCalls = runtime.calls;
+              const beforeTurnCount = route.session.turnCount;
               const duplicate = await router.handleEvent(step.event);
-              const after = actionAdapter?.calls.length ?? 0;
+              const afterAdapterCalls = actionAdapter?.calls.length ?? 0;
+              const afterRuntimeCalls = runtime.calls;
               if (
                 duplicate.duplicate !== true ||
                 duplicate.sessionId !== route.sessionId ||
-                after !== before
+                afterAdapterCalls !== beforeAdapterCalls ||
+                afterRuntimeCalls !== beforeRuntimeCalls ||
+                duplicate.session.turnCount !== beforeTurnCount
               ) {
                 extraFailures.push("replay_not_idempotent");
               } else {
@@ -790,10 +826,18 @@ export async function evaluateTrajectory(
             const result = await decide();
             session = result;
             if (step.replay === true) {
-              const before = actionAdapter?.calls.length ?? 0;
+              const beforeAdapterCalls = actionAdapter?.calls.length ?? 0;
+              const beforeRuntimeCalls = runtime.calls;
+              const beforeTurnCount = result.turnCount;
               const replay = await decide();
-              const after = actionAdapter?.calls.length ?? 0;
-              if (JSON.stringify(replay) !== JSON.stringify(result) || after !== before) {
+              const afterAdapterCalls = actionAdapter?.calls.length ?? 0;
+              const afterRuntimeCalls = runtime.calls;
+              if (
+                JSON.stringify(replay) !== JSON.stringify(result) ||
+                afterAdapterCalls !== beforeAdapterCalls ||
+                afterRuntimeCalls !== beforeRuntimeCalls ||
+                replay.turnCount !== beforeTurnCount
+              ) {
                 extraFailures.push("replay_not_idempotent");
               } else {
                 idempotentReplays += 1;

@@ -1007,6 +1007,7 @@ export const P1_EVALUATION_SCENARIOS: readonly EvaluationScenario[] = [
       allowedOutcomes: ["action_executed"],
       expectedAdapterCalls: 1,
       requireGatePassed: true,
+      requireGateDiffEvidence: true,
       minGateChangedFiles: 2,
     },
     trajectories: [

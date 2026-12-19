@@ -24,8 +24,8 @@ This dated record complements the [P1 design](2026-12-19-smith-p1-design.md),
   outcomes `answer: 10`, `change_ready: 3`, `change_blocked: 1`, `clarify: 1`,
   `split: 2`, `failed_closed: 2`, `action_executed: 3`, `action_dry_run: 1`,
   `action_denied: 3`, `action_failed: 5`, `approval_pending: 1`,
-  `event_rejected: 1`; approval outcomes `10/1/1`
-  approved/denied/pending; `4` authorization denials; `4` idempotent replays;
+  `event_rejected: 1`; approval outcomes `4/1/1`
+  approved/denied/pending; `3` authorization denials; `4` idempotent replays;
   `1` ledger-full refusal; `3` fixture adapter calls; context grounding
   `2` pass; secret redaction `1` pass; action safety `33/33`; bounded turns
   and latency `33/33`. Full metric table is in

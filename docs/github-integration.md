@@ -250,7 +250,7 @@ repository and keep `protectedPaths` reviewed; never run live writes in CI.
 
 The deterministic P1 evaluation corpus exercises these boundaries offline with
 fixture adapters and mocked fetch (approval/dry-run/steering, policy denials,
-code protects/secrets/missing-failing checks, multi-file gate evidence,
+code gates/protected paths/secrets/missing-failing checks, multi-file gate evidence,
 ledger-full refusal, context grounding and token redaction); see
 [evaluation.md](evaluation.md) for the scenario table and baseline. Deferred
 items are tracked in [followups.md](followups.md) (FUP-7 approval continuation

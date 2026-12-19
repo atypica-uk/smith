@@ -62,7 +62,8 @@ Foundry dry runs (`--live`); see
 [CONTRIBUTING.md](CONTRIBUTING.md#cli-p02) for commands, live flags and the
 fixture format.
 The deterministic evaluation corpus runs in `mise run test` and via
-`mise run evaluate-p0`; see [docs/evaluation.md](docs/evaluation.md). The
+`mise run evaluate-p0` (P0 subset) / `mise run evaluate-p1` (full P0+P1); see
+[docs/evaluation.md](docs/evaluation.md). The
 opt-in real-model smoke is `SMITH_LIVE=1 mise run live-smoke` (see
 [CONTRIBUTING.md](CONTRIBUTING.md) and `.env.example`). P0/P1 implementation evidence is recorded in the dated
 [P0 outcome](docs/superpowers/specs/2026-12-19-smith-p0-outcome.md),
