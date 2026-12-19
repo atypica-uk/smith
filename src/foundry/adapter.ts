@@ -1,5 +1,6 @@
 import {
   createFoundry,
+  defineModelPolicy,
   isFoundryError,
   type AgentDescriptor,
   type Budget,
@@ -70,7 +71,22 @@ export class FoundryAgentRuntime implements AgentRuntime {
       });
       this.modelPolicy = resolved.modelPolicy;
     } else {
-      this.modelPolicy = options.modelPolicy;
+      if (
+        options.providerID !== undefined ||
+        options.modelID !== undefined ||
+        options.env?.SMITH_MODEL_PROVIDER !== undefined ||
+        options.env?.SMITH_MODEL_ID !== undefined
+      ) {
+        throw new FoundryAdapterError(
+          "INVALID_MODEL_CONFIG",
+          "modelPolicy cannot be combined with providerID/modelID or SMITH_MODEL_PROVIDER/SMITH_MODEL_ID",
+        );
+      }
+      try {
+        this.modelPolicy = defineModelPolicy(options.modelPolicy);
+      } catch {
+        throw new FoundryAdapterError("INVALID_MODEL_CONFIG", "Invalid Foundry model policy");
+      }
     }
     this.modelSets = resolveFoundryModelSets(options.modelSets);
     this.budget = resolveFoundryBudget(
@@ -138,9 +154,10 @@ export class FoundryAgentRuntime implements AgentRuntime {
       throw new FoundryAdapterError("ENGINE_RUN_FAILED", `Foundry run failed${suffix}`);
     }
     if (result.status !== "completed") {
+      const suffix = isFoundryError(result.error) ? ` (${result.error.code})` : "";
       throw new FoundryAdapterError(
         "ENGINE_RUN_FAILED",
-        `Foundry run did not complete (${result.status})`,
+        `Foundry run did not complete (${result.status})${suffix}`,
       );
     }
     const parsed = TurnEnvelopeSchema.safeParse(result.value);

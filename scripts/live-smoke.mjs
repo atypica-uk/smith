@@ -89,7 +89,7 @@ try {
     runtime,
     environment: { config, workspaceParentDir: workspaceParent },
     capabilities: {
-      policy: { allowWrite: true },
+      policy: { allowWrite: mode === "change" },
       audit: (event) => audit.push(event),
     },
   });
@@ -101,13 +101,35 @@ try {
   const lastMessage = [...session.messages]
     .reverse()
     .find((message) => message.role === "assistant");
-  const passed =
+  const lastMessageText = lastMessage?.text ?? "";
+  const grounded = lastMessageText.includes("42");
+  const readEvidence = audit.some(
+    (event) =>
+      event.kind === "tool_call" &&
+      event.status === "ok" &&
+      (event.name === "read" || event.name === "glob" || event.name === "grep"),
+  );
+  const writeToolRan = audit.some(
+    (event) => event.kind === "tool_call" && (event.name === "write" || event.name === "edit"),
+  );
+  const originalFixtureUnchanged =
+    readFileSync(path.join(repo, "src", "value.mjs"), "utf8") === "export const answer = 42;\n" &&
+    !existsSync(path.join(repo, "LIVE_SMOKE.txt"));
+  const readOnlyPassed =
     session.status === "done" &&
-    (mode === "change"
-      ? session.actionResults.some(
-          (result) => result.kind === "publish_change" && result.status === "ready",
-        )
-      : session.actionResults.length === 0);
+    session.actionResults.length === 0 &&
+    grounded &&
+    readEvidence &&
+    !writeToolRan &&
+    originalFixtureUnchanged;
+  const changePassed =
+    session.status === "done" &&
+    session.actionResults.some(
+      (result) => result.kind === "publish_change" && result.status === "ready",
+    ) &&
+    writeToolRan &&
+    originalFixtureUnchanged;
+  const passed = mode === "change" ? changePassed : readOnlyPassed;
   process.stdout.write(
     `${JSON.stringify(
       {
@@ -121,6 +143,12 @@ try {
         pendingQuestion: session.pendingQuestion?.text ?? null,
         actionRequests: session.actionRequests,
         actionResults: session.actionResults,
+        checks: {
+          grounded: mode === "change" ? null : grounded,
+          readEvidence: mode === "change" ? null : readEvidence,
+          writeToolRan,
+          originalFixtureUnchanged,
+        },
         audit: audit.map((event) => ({
           kind: event.kind,
           name: event.name,
@@ -128,9 +156,6 @@ try {
           ...(event.truncated ? { truncated: true } : {}),
           ...(event.errorCode === undefined ? {} : { errorCode: event.errorCode }),
         })),
-        originalFixtureUnchanged:
-          readFileSync(path.join(repo, "src", "value.mjs"), "utf8") ===
-            "export const answer = 42;\n" && !existsSync(path.join(repo, "LIVE_SMOKE.txt")),
       },
       null,
       2,

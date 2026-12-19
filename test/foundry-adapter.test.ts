@@ -19,6 +19,7 @@ import {
   type FoundryEngineFactory,
   FoundryAdapterError,
   FoundryAgentRuntime,
+  resolveFoundryModelConfig,
   type SessionTurnInput,
   SessionError,
   SessionHarness,
@@ -150,12 +151,23 @@ describe("FoundryAgentRuntime adapter", () => {
     expect(seenAgentID).toBe("smith");
     expect(seenConfig?.agents).toHaveLength(1);
     expect(seenConfig?.tools?.map((tool) => tool.name)).toEqual([
-      "edit",
-      "glob",
-      "grep",
-      "read",
-      "write",
+      "smith_edit",
+      "smith_glob",
+      "smith_grep",
+      "smith_read",
+      "smith_write",
       "skill_read",
+    ]);
+    const seenAgent = Array.isArray(seenConfig?.agents) ? seenConfig.agents[0] : undefined;
+    expect(seenAgent?.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "execute", resource: "*", effect: "allow" },
+      { action: "smith_edit", resource: "*", effect: "allow" },
+      { action: "smith_glob", resource: "*", effect: "allow" },
+      { action: "smith_grep", resource: "*", effect: "allow" },
+      { action: "smith_read", resource: "*", effect: "allow" },
+      { action: "smith_write", resource: "*", effect: "allow" },
+      { action: "skill_read", resource: "*", effect: "allow" },
     ]);
     expect(seenInput).toMatchObject({
       directory: "/tmp/workspace",
@@ -166,25 +178,23 @@ describe("FoundryAgentRuntime adapter", () => {
     expect(adapter.budget).toEqual({ maxTurns: 8 });
   });
 
-  it("maps isolated runtime mode to Foundry per-turn capabilities", async () => {
-    let seenInput: RunInput | undefined;
-    const engineFactory: FoundryEngineFactory = async () => ({
-      async run(_agentID, input) {
-        seenInput = input;
-        return fakeResult();
-      },
-      async close() {},
-    });
+  it("fails closed in isolated runtime mode until Smith tools move to brokered plugins", async () => {
+    let booted = 0;
+    const engineFactory: FoundryEngineFactory = async () => {
+      booted += 1;
+      return fakeEngine();
+    };
     const adapter = new FoundryAgentRuntime({
       env: {},
       runtime: { mode: "isolated" },
       engineFactory,
     });
-    await adapter.runTurn(turnInput(), capabilities);
-    expect(seenInput?.capabilities).toEqual({
-      tools: ["edit", "glob", "grep", "read", "write"],
-      allowShell: false,
-    });
+    const error = await expectAsyncAdapterError(
+      adapter.runTurn(turnInput(), capabilities),
+      "INVALID_FOUNDRY_OPTIONS",
+    );
+    expect(error.message).toContain("isolated mode");
+    expect(booted).toBe(0);
   });
 
   it("fails closed with explicit adapter errors on invalid options and engine failures", async () => {
@@ -203,6 +213,35 @@ describe("FoundryAgentRuntime adapter", () => {
     expectAdapterError(
       () => new FoundryAgentRuntime({ env: {}, modelSets: { bad: [] } }),
       "INVALID_MODEL_CONFIG",
+    );
+    expectAdapterError(
+      () =>
+        new FoundryAgentRuntime({
+          env: {},
+          modelPolicy: { tiers: {}, defaultTier: "fast" } as never,
+        }),
+      "INVALID_MODEL_CONFIG",
+    );
+    const explicitPolicy = resolveFoundryModelConfig({ env: {} }).modelPolicy;
+    expectAdapterError(
+      () =>
+        new FoundryAgentRuntime({
+          env: {},
+          modelPolicy: explicitPolicy,
+          providerID: "openrouter",
+        }),
+      "INVALID_MODEL_CONFIG",
+    );
+    expectAdapterError(
+      () =>
+        new FoundryAgentRuntime({
+          env: { SMITH_MODEL_ID: "vendor/model" },
+          modelPolicy: explicitPolicy,
+        }),
+      "INVALID_MODEL_CONFIG",
+    );
+    expect(new FoundryAgentRuntime({ env: {}, modelPolicy: explicitPolicy }).modelPolicy).toEqual(
+      explicitPolicy,
     );
     expectAdapterError(
       () => new FoundryAgentRuntime({ env: {}, outputRepairs: 6 }),
@@ -244,6 +283,19 @@ describe("FoundryAgentRuntime adapter", () => {
       "ENGINE_RUN_FAILED",
     );
     expect(foundryRunError.message).toBe("Foundry run failed (BUDGET_EXCEEDED)");
+    const failedResult = await expectAsyncAdapterError(
+      adapterWithEngine(async () =>
+        fakeResult({
+          status: "failed",
+          value: undefined,
+          error: new FoundryError({ code: "ARTIFACT_VALIDATION_FAILED", message: "raw" }),
+        }),
+      ).runTurn(turnInput(), capabilities),
+      "ENGINE_RUN_FAILED",
+    );
+    expect(failedResult.message).toBe(
+      "Foundry run did not complete (failed) (ARTIFACT_VALIDATION_FAILED)",
+    );
     await expectAsyncAdapterError(
       adapterWithEngine(async () => fakeResult({ status: "failed", value: undefined })).runTurn(
         turnInput(),
@@ -377,7 +429,7 @@ describe("Foundry adapter through SessionHarness", () => {
       }
       if (prompt.includes("<repair_feedback>")) {
         repairPrompt = prompt;
-        const edit = await call.executeTool("edit", {
+        const edit = await call.executeTool("smith_edit", {
           path: "src/value.mjs",
           oldText: "answer = 99",
           newText: "answer = 42",
@@ -390,11 +442,11 @@ describe("Foundry adapter through SessionHarness", () => {
       }
       if (prompt.includes("Add a note to README")) {
         const skill = await call.executeTool("skill_read", { id: "change" });
-        const writeValue = await call.executeTool("write", {
+        const writeValue = await call.executeTool("smith_write", {
           path: "src/value.mjs",
           content: "export const answer = 99;\n",
         });
-        const writeReadme = await call.executeTool("write", {
+        const writeReadme = await call.executeTool("smith_write", {
           path: "README.md",
           content: "# Fixture\n\nLive note.\n",
         });
@@ -405,15 +457,15 @@ describe("Foundry adapter through SessionHarness", () => {
         };
       }
       if (prompt.includes("What value does src/value.mjs export")) {
-        const read = await call.executeTool("read", { path: "src/value.mjs" });
+        const read = await call.executeTool("smith_read", { path: "src/value.mjs" });
         toolResults.push(JSON.stringify(read));
         return { message: "src/value.mjs exports answer = 42." };
       }
       if (prompt.includes("Investigate where the answer")) {
         const skill = await call.executeTool("skill_read", { id: "investigate" });
-        const glob = await call.executeTool("glob", { pattern: "src/*.mjs" });
-        const grep = await call.executeTool("grep", { pattern: "answer", path: "src" });
-        const read = await call.executeTool("read", { path: "src/value.mjs" });
+        const glob = await call.executeTool("smith_glob", { pattern: "src/*.mjs" });
+        const grep = await call.executeTool("smith_grep", { pattern: "answer", path: "src" });
+        const read = await call.executeTool("smith_read", { path: "src/value.mjs" });
         toolResults.push(JSON.stringify([skill, glob, grep, read]));
         return {
           message: "The answer is defined in src/value.mjs:1 as answer = 42.",
@@ -523,11 +575,11 @@ describe("Foundry adapter through SessionHarness", () => {
     for (const call of observed) {
       expect(call.tools).toEqual([
         "execute",
-        "edit",
-        "glob",
-        "grep",
-        "read",
-        "write",
+        "smith_edit",
+        "smith_glob",
+        "smith_grep",
+        "smith_read",
+        "smith_write",
         "skill_read",
       ]);
       expect(call.system).toContain("Available skills");

@@ -202,30 +202,45 @@ Envelope `actionRequests` are processed as host-owned dry-run actions:
 `FoundryAgentRuntime` wires Smith's session turns to `@atypica/foundry`:
 
 - Each turn builds a fresh Foundry config for agent `smith`: model policy and
-  run budget, custom workspace/skill tools converted to Foundry
-  `defineTool` descriptors, and a bounded system/turn prompt. Because the
+  run budget, custom workspace/skill tools converted to Foundry `defineTool`
+  descriptors, and a bounded system/turn prompt. Workspace tools use
+  model-facing `smith_<name>` aliases in the embedded OpenCode host
+  (`smith_read`, `smith_edit`, etc.) while still executing the original Smith
+  tool name through `CapabilityScope`; `skill_read` keeps its name. Because the
   embedded host exposes custom tools through OpenCode Code Mode, the agent
-  allowlist includes `execute` alongside the policy-filtered Smith tools and
-  `skill_read`; system guidance tells the model to call them via
-  `await tools.<name>(...)`.
+  descriptor carries deny-by-default permission rules that allow only `execute`,
+  the policy-filtered `smith_<name>` actions and `skill_read`; this keeps the
+  actual OpenCode Code Mode inventory/catalog aligned with Smith's per-turn
+  allowlist. System guidance tells the model to call the aliases via
+  `await tools.smith_<name>(...)` (and `await tools.skill_read(...)`). An
+  offline regression test (`test/foundry-embedded.test.ts`) runs the actual
+  embedded Foundry host against a local mock provider and asserts the
+  model-visible direct tool and Code Mode catalog sets; embedded mode remains a
+  trusted-fixture boundary, not a sandbox.
 - Model output is validated as a structured `TurnEnvelope` with bounded repair
   turns (`outputRepairs`, default 1, 0-5). The Foundry engine is closed after
-  every turn; engine/run failures fail closed with safe messages (including a
-  Foundry error code when available). `SessionHarness` still validates every
-  envelope and owns sessions, capability policy/audit, workspaces and actions.
+  every turn; engine/run failures and non-completed `RunResult`s fail closed
+  with safe messages (including a Foundry error code when available).
+  `SessionHarness` still validates every envelope and owns sessions, capability
+  policy/audit, workspaces and actions.
 - Prompts are bounded: up to 16 history messages / 24k chars, 4k per message,
-  8k repair feedback, 48k total user prompt and 16k system prompt. Skills are
-  listed by id/name/description and loaded on demand through `skill_read`.
+  8k repair feedback, 48k total user prompt and 16k system prompt. Untrusted
+  history/request/question/repair text has angle brackets neutralized so it
+  cannot break out of the prompt's delimiter blocks. Skills are listed by
+  id/name/description and loaded on demand through `skill_read`.
 
 ### Model and budget configuration
 
 The default model policy is local Ollama (`SMITH_MODEL_PROVIDER=ollama`,
 `SMITH_MODEL_ID=qwen3-coder:latest`); all three tiers point at that model.
 Override either env var, or pass an explicit `modelPolicy`/`modelSets` to
-`FoundryAgentRuntime` for richer tiers/fallbacks. Provider credentials stay in
-the host environment (for example `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`)
-and are never written to prompts, tools or session records. Copy
-`.env.example` to the gitignored `.env` only for manual runs.
+`FoundryAgentRuntime` for richer tiers/fallbacks. An explicit `modelPolicy` is
+validated with Foundry's `defineModelPolicy` and fails closed when combined
+with `providerID`/`modelID` or `SMITH_MODEL_PROVIDER`/`SMITH_MODEL_ID`.
+Provider credentials stay in the host environment (for example
+`OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`) and are never written to prompts,
+tools or session records. Copy `.env.example` to the gitignored `.env` only for
+manual runs.
 
 Run budgets are bounded by default and configurable from the host env:
 
@@ -244,13 +259,15 @@ turn validation repair.
 
 Per-turn capability mapping (`buildFoundryCapabilitySet`) intersects the
 policy-filtered tool names with Foundry's known tools and sets
-`allowShell: false`; it is passed as `RunInput.capabilities` only when the
-Foundry runtime is configured in `isolated` mode. Embedded mode rejects that
-field in Foundry, so P0.5 live fixture runs enforce per-turn tool scope through
-the host-filtered custom tools and Smith `CapabilityScope` instead. Foundry
-isolated mode currently rejects custom config tools; moving Smith tools to
-brokered plugins and enabling isolated execution for untrusted repositories
-remains tracked under the isolated/host-kit work (see
+`allowShell: false`; it is retained as preparation for future isolated/brokered
+tool support. P0.5 runs embedded mode only and fails closed with
+`INVALID_FOUNDRY_OPTIONS` when `runtime.mode` is `isolated` (before booting an
+engine), because Foundry isolated mode rejects custom config tools and Smith's
+tools are not brokered plugins yet. Embedded turns enforce the per-turn scope
+through Foundry's deny-by-default agent permissions, the prefixed Smith Code
+Mode catalog and Smith `CapabilityScope`. Moving Smith tools to brokered
+plugins and enabling isolated execution for untrusted repositories remains
+tracked under the isolated/host-kit work (see
 [`docs/followups.md`](docs/followups.md)).
 
 The P0.5 boundary is still embedded mode against a **trusted local fixture**:
@@ -279,11 +296,15 @@ smoke creates a temporary fixture repository with `README.md`,
 disposable workspace, and runs one `SessionHarness` session through the real
 Foundry adapter:
 
-- `question`/`investigation` expect a completed read-only answer with no action
-  results and no code gate;
-- `change` asks for `LIVE_SMOKE.txt` containing exactly `ready`, runs the
-  configured check, captures the diff/status and expects a dry-run
-  `publish_change` result with `status: "ready"`.
+- `question`/`investigation` run without write permission and expect a completed
+  read-only answer grounded in the fixture (`42`) with successful
+  read/glob/grep audit evidence, no write/edit tool run, no action results and
+  no code gate;
+- `change` asks for `LIVE_SMOKE.txt` containing exactly `ready`, expects a
+  write/edit tool to run, runs the configured check, captures the diff/status
+  and expects a dry-run `publish_change` result with `status: "ready"`;
+- all modes include the original-fixture-unchanged check in the pass/fail
+  result and summary.
 
 The script prints a bounded JSON dry-run summary (status, turns, message,
 actions/results, audit names/status and original-fixture-unchanged check) and

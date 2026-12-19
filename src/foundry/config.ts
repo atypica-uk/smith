@@ -9,6 +9,7 @@ import {
   type JSONSchema,
   type ModelPolicy,
   type ModelSets,
+  type PermissionRule,
   type RunInput,
   type RuntimeOptions,
   type ToolDescriptor as FoundryToolDescriptor,
@@ -41,6 +42,10 @@ export const MAX_FOUNDRY_SYSTEM_CHARS = 16_000;
 /** Maximum structured-output repair turns for a Foundry run. */
 export const MAX_FOUNDRY_OUTPUT_REPAIRS = 5;
 
+function modelToolName(name: string): string {
+  return `smith_${name}`;
+}
+
 /** Options for building one turn's Foundry configuration and run input. */
 export interface BuildFoundryTurnOptions {
   modelPolicy: ModelPolicy;
@@ -65,18 +70,27 @@ function clip(text: string, maxChars: number): string {
   return `${sliceCodePoints(text, Math.max(0, maxChars - marker.length))}${marker}`;
 }
 
+function neutralizeDelimiters(text: string): string {
+  return text.replace(/[<>]/g, (char) => (char === "<" ? "‹" : "›"));
+}
+
 /**
  * Builds the bounded Smith system prompt with output/action contract and the
  * available skill catalog. Skill guidance is loaded on demand via `skill_read`.
  */
 export function buildFoundrySystemPrompt(input: SessionTurnInput): string {
   const toolNames = [
-    ...input.tools.map((tool) => tool.name),
+    ...input.tools.map((tool) => modelToolName(tool.name)),
     ...(input.skills.length > 0 ? ["skill_read"] : []),
   ];
+  const readTool = input.tools.find((tool) => tool.name === "read");
+  const callExample =
+    readTool === undefined
+      ? ""
+      : ` (for example \`await tools.${modelToolName(readTool.name)}({ path: "README.md" })\`)`;
   const toolsLine =
     toolNames.length > 0
-      ? `Use the \`execute\` Code Mode tool to call these workspace/skill tools (for example \`await tools.read({ path: "README.md" })\`): ${toolNames.join(", ")}. Inspect the workspace before answering repository questions; do not ask the user to paste files that the tools can read.`
+      ? `Use the \`execute\` Code Mode tool to call these workspace/skill tools${callExample}: ${toolNames.join(", ")}. Inspect the workspace before answering repository questions; do not ask the user to paste files that the tools can read.`
       : "No workspace tools are available this turn.";
   const skillLines = input.skills.map(
     (skill) => `- ${skill.id}: ${skill.name} — ${skill.description}`,
@@ -124,7 +138,7 @@ export function buildFoundryTurnPrompt(input: SessionTurnInput): string {
     ) {
       const message = input.history[index];
       if (message === undefined) continue;
-      const line = `[${message.role}/${message.kind}] ${clip(message.text, MAX_FOUNDRY_MESSAGE_CHARS)}`;
+      const line = `[${message.role}/${message.kind}] ${clip(neutralizeDelimiters(message.text), MAX_FOUNDRY_MESSAGE_CHARS)}`;
       if (used + line.length + 1 > MAX_FOUNDRY_HISTORY_CHARS) break;
       selected.push(line);
       used += line.length + 1;
@@ -137,28 +151,28 @@ export function buildFoundryTurnPrompt(input: SessionTurnInput): string {
   if (input.pendingQuestion !== undefined) {
     sections.push(
       "<pending_question>",
-      clip(input.pendingQuestion, MAX_FOUNDRY_MESSAGE_CHARS),
+      clip(neutralizeDelimiters(input.pendingQuestion), MAX_FOUNDRY_MESSAGE_CHARS),
       "</pending_question>",
     );
   }
   if (input.repairFeedback !== undefined) {
     sections.push(
       "<repair_feedback>",
-      clip(input.repairFeedback, MAX_FOUNDRY_MESSAGE_CHARS * 2),
+      clip(neutralizeDelimiters(input.repairFeedback), MAX_FOUNDRY_MESSAGE_CHARS * 2),
       "</repair_feedback>",
       "Fix the workspace and return a new turn envelope if appropriate.",
     );
     if (input.userMessage !== input.repairFeedback) {
       sections.push(
         "<current_request>",
-        clip(input.userMessage, MAX_FOUNDRY_MESSAGE_CHARS),
+        clip(neutralizeDelimiters(input.userMessage), MAX_FOUNDRY_MESSAGE_CHARS),
         "</current_request>",
       );
     }
   } else {
     sections.push(
       "<current_request>",
-      clip(input.userMessage, MAX_FOUNDRY_MESSAGE_CHARS),
+      clip(neutralizeDelimiters(input.userMessage), MAX_FOUNDRY_MESSAGE_CHARS),
       "</current_request>",
     );
   }
@@ -167,8 +181,9 @@ export function buildFoundryTurnPrompt(input: SessionTurnInput): string {
 
 /**
  * Maps Smith's policy-filtered tools to a Foundry isolated-mode per-turn
- * capability set. Embedded mode does not accept this field and relies on the
- * host-filtered (policy-scoped) tools and Smith CapabilityScope instead.
+ * capability set. Isolated Foundry currently rejects custom config tools, so
+ * Smith turns fail closed in isolated mode until tools move to brokered
+ * plugins; embedded mode uses the deny-by-default agent permission rules.
  */
 export function buildFoundryCapabilitySet(input: SessionTurnInput): CapabilitySet {
   const known = new Set(KNOWN_TOOLS);
@@ -184,7 +199,7 @@ function foundryToolsForTurn(
 ): FoundryToolDescriptor[] {
   const tools: FoundryToolDescriptor[] = input.tools.map((entry) =>
     defineFoundryTool({
-      name: entry.name,
+      name: modelToolName(entry.name),
       description: entry.description,
       input: entry.inputSchema as JSONSchema,
       execute: async (toolInput) => {
@@ -243,6 +258,13 @@ function foundryToolsForTurn(
   return tools;
 }
 
+function foundryAgentPermissions(tools: readonly string[]): PermissionRule[] {
+  return [
+    { action: "*", resource: "*", effect: "deny" },
+    ...tools.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+  ];
+}
+
 /**
  * Builds the real Foundry config, agent descriptor, custom Smith tools and
  * structured-output RunInput for one session turn.
@@ -266,6 +288,13 @@ export function buildFoundryTurnConfig(
   const foundryTools = foundryToolsForTurn(input, capabilities);
   const toolNames = foundryTools.map((tool) => tool.name);
   const agentTools = toolNames.length === 0 ? [] : ["execute", ...toolNames];
+  const runtimeMode = options.runtime?.mode ?? "embedded";
+  if (runtimeMode === "isolated") {
+    throw new FoundryAdapterError(
+      "INVALID_FOUNDRY_OPTIONS",
+      "Foundry isolated mode does not support Smith custom tools; use embedded mode for trusted fixtures",
+    );
+  }
   const system = buildFoundrySystemPrompt(input);
   const prompt = buildFoundryTurnPrompt(input);
   const agent = defineAgent({
@@ -273,6 +302,7 @@ export function buildFoundryTurnConfig(
     description: "Flexible Smith engineering task agent",
     system,
     tools: agentTools,
+    permissions: foundryAgentPermissions(agentTools),
     mode: "primary",
   });
   const config: FoundryConfig = {
@@ -283,14 +313,12 @@ export function buildFoundryTurnConfig(
     ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
     ...(options.retry === undefined ? {} : { retry: options.retry }),
   };
-  const runtimeMode = options.runtime?.mode ?? "embedded";
   const directory = input.workspaceRoot ?? input.repository;
   const runInput: RunInput = {
     prompt,
     directory,
     budget: options.budget,
     output: { schema: TurnEnvelopeSchema, repair: outputRepairs },
-    ...(runtimeMode === "isolated" ? { capabilities: buildFoundryCapabilitySet(input) } : {}),
   };
   return { agent, config, runInput, toolNames };
 }
