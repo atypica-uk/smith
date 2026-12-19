@@ -1,4 +1,50 @@
 export {
+  type EvaluatePublishOptions,
+  evaluatePublishChecks,
+  MAX_REPAIR_FEEDBACK_CHARS,
+  type PublishEvaluation,
+  buildRepairFeedback,
+} from "./environment/actions.js";
+export {
+  type CommandSpec,
+  DEFAULT_COMMAND_OUTPUT_BYTES,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  ENVIRONMENT_SCHEMA_VERSION,
+  EnvironmentConfigSchema,
+  type EnvironmentConfig,
+  loadEnvironmentConfig,
+  MAX_COMMAND_ARG_CHARS,
+  MAX_COMMAND_ARGS,
+  MAX_COMMAND_CHARS,
+  MAX_COMMAND_OUTPUT_BYTES,
+  MAX_COMMAND_TIMEOUT_MS,
+  MAX_ENVIRONMENT_COMMANDS,
+  MAX_ENVIRONMENT_CONFIG_BYTES,
+  MIN_COMMAND_OUTPUT_BYTES,
+  MIN_COMMAND_TIMEOUT_MS,
+  validateEnvironmentConfig,
+} from "./environment/config.js";
+export { runWorkspaceCommand } from "./environment/command.js";
+export { EnvironmentError, type EnvironmentErrorCode } from "./environment/errors.js";
+export {
+  type CommandResult,
+  CommandResultSchema,
+  MAX_STORED_COMMAND_OUTPUT_CHARS,
+  MAX_WORKSPACE_CHANGED_FILES,
+  MAX_WORKSPACE_DIFF_BYTES,
+  MAX_WORKSPACE_STATUS_BYTES,
+  type WorkspaceState,
+  WorkspaceStateSchema,
+} from "./environment/schemas.js";
+export {
+  captureWorkspaceState,
+  clipStoredCommandResult,
+  disposeWorkspace,
+  type PreparedWorkspace,
+  type PrepareWorkspaceOptions,
+  prepareWorkspace,
+} from "./environment/workspace.js";
+export {
   CapabilityError,
   type CapabilityErrorCode,
 } from "./capabilities/errors.js";
@@ -63,6 +109,7 @@ export { type CliContext, type CliIO, runCli } from "./cli/run.js";
 export { SessionError, type SessionErrorCode } from "./session/errors.js";
 export {
   type SessionCapabilityOptions,
+  type SessionEnvironmentOptions,
   type SessionHarnessOptions,
   SessionHarness,
   stopSession,
@@ -71,13 +118,19 @@ export { type AgentRuntime, ScriptedRuntime, type SessionTurnInput } from "./ses
 export {
   type ActionRequest,
   ActionRequestSchema,
+  type ActionResult,
+  ActionResultSchema,
   DEFAULT_MAX_TURNS,
+  MAX_ACTION_ATTEMPTS_LIMIT,
   MAX_ACTION_REQUESTS,
+  MAX_ACTION_RESULTS,
   MAX_ACTIONS_PER_TURN,
   MAX_ACTION_SUMMARY_CHARS,
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_CHARS,
   MAX_METADATA_ENTRIES,
+  MAX_REPAIR_ATTEMPTS_LIMIT,
+  MAX_SPLIT_ITEMS,
   MAX_METADATA_VALUE_CHARS,
   MAX_QUESTION_CHARS,
   MAX_REPOSITORY_CHARS,
@@ -88,6 +141,8 @@ export {
   MessageTextSchema,
   type PendingQuestion,
   PendingQuestionSchema,
+  type PublishActionResult,
+  PublishActionResultSchema,
   type Question,
   QuestionSchema,
   type RequestMetadata,
@@ -105,6 +160,10 @@ export {
   SessionRecordSchema,
   type SessionStatus,
   SessionStatusSchema,
+  type SplitActionResult,
+  SplitActionResultSchema,
+  type SplitProposalItem,
+  SplitProposalItemSchema,
   type StoredActionRequest,
   StoredActionRequestSchema,
   type TurnEnvelope,

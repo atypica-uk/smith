@@ -121,6 +121,10 @@ A change is ready to merge when:
   never implicitly from target repository or PR-controlled config. Tool calls
   must pass the session capability policy, workspace confinement, bounds and
   audit hooks; skills are guidance, not workflow gates or permission grants.
+- Environment configs are host-supplied explicit inputs, never auto-discovered
+  from target repository/PR files. Commands run as configured argv without a
+  shell, with minimal environment, timeouts, output bounds and disposable
+  workspace copies; dry-run actions never contain remote write paths in P0.
 - Credentials stay host-side as environment/source references, never inline in
   config, prompts, logs, payloads or agent containers. Host code owns side
   effects, approvals and audit. Do not load arbitrary plugin packages from

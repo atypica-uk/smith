@@ -223,6 +223,17 @@ function sessionSummary(session: SessionRecord): string {
   if (session.actionRequests.length > 0) {
     lines.push(`Actions: ${session.actionRequests.length}`);
   }
+  if (session.actionResults.length > 0) {
+    lines.push(
+      `Action results: ${session.actionResults
+        .map((result) =>
+          result.kind === "publish_change" && result.status === "blocked" && result.reason
+            ? `${result.kind}=${result.status}(${result.reason})`
+            : `${result.kind}=${result.status}`,
+        )
+        .join(", ")}`,
+    );
+  }
   if (session.error !== undefined) {
     lines.push(`Error: ${session.error.code}: ${session.error.message}`);
   }

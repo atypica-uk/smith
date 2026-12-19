@@ -14,6 +14,7 @@ export type SessionErrorCode =
   | "INVALID_TRANSITION"
   | "TURN_LIMIT"
   | "INVALID_TURN"
+  | "INVALID_ACTION"
   | "RUNTIME_ERROR"
   | "INVALID_OPTIONS"
   | "SCRIPT_INVALID";

@@ -10,20 +10,34 @@ import {
 import { createBuiltinToolRegistry } from "../capabilities/repo-tools.js";
 import { createBuiltinSkillRegistry, type SkillRegistry } from "../capabilities/skills.js";
 import { ToolRegistry } from "../capabilities/tools.js";
+import { evaluatePublishChecks } from "../environment/actions.js";
+import { type EnvironmentConfig, validateEnvironmentConfig } from "../environment/config.js";
+import { EnvironmentError } from "../environment/errors.js";
+import type { CommandResult, WorkspaceState } from "../environment/schemas.js";
+import {
+  clipStoredCommandResult,
+  disposeWorkspace,
+  prepareWorkspace,
+} from "../environment/workspace.js";
 import { SessionError } from "./errors.js";
 import {
-  formatSchemaIssues,
-  MAX_HISTORY_MESSAGES,
-  MAX_ACTION_REQUESTS,
-  MAX_TURNS_LIMIT,
   DEFAULT_MAX_TURNS,
+  formatSchemaIssues,
+  MAX_ACTION_REQUESTS,
+  MAX_ACTION_RESULTS,
+  MAX_HISTORY_MESSAGES,
+  MAX_REPAIR_ATTEMPTS_LIMIT,
+  MAX_TURNS_LIMIT,
   MessageTextSchema,
   RequestRecordSchema,
   TurnEnvelopeSchema,
+  type ActionResult,
+  type PublishActionResult,
   type RequestRecord,
   type SessionMessage,
   type SessionRecord,
   type StoredActionRequest,
+  type TurnEnvelope,
 } from "./schemas.js";
 import type { AgentRuntime, SessionTurnInput } from "./runtime.js";
 import { assertStateDirOutsideRepository, type SessionStore } from "./store.js";
@@ -37,6 +51,12 @@ export interface SessionCapabilityOptions {
   audit?: CapabilityAuditHook;
 }
 
+/** Host-supplied repository environment config for disposable session workspaces. */
+export interface SessionEnvironmentOptions {
+  config: EnvironmentConfig;
+  workspaceParentDir?: string;
+}
+
 /** Options for constructing the session harness. */
 export interface SessionHarnessOptions {
   store: SessionStore;
@@ -44,7 +64,32 @@ export interface SessionHarnessOptions {
   maxTurns?: number;
   clock?: () => Date;
   capabilities?: SessionCapabilityOptions;
+  environment?: SessionEnvironmentOptions;
+  maxRepairAttempts?: number;
 }
+
+interface TurnContext {
+  history: SessionMessage[];
+  pendingQuestion?: string;
+  userMessage: string;
+  repairFeedback?: string;
+}
+
+interface ActivePublish {
+  original: StoredActionRequest;
+  attempts: number;
+  checks: CommandResult[];
+  workspace?: WorkspaceState;
+  feedback: string;
+}
+
+type PublishBlockedReason =
+  | "no_environment"
+  | "no_checks"
+  | "no_workspace"
+  | "workspace_capture_failed"
+  | "checks_failed"
+  | "turn_limit";
 
 function appendMessage(
   messages: SessionMessage[],
@@ -134,18 +179,21 @@ export function stopSession(
 
 /**
  * Drives durable sessions through free-form requests, scripted runtime turns,
- * pending questions and host-owned lifecycle transitions.
+ * pending questions, host-run dry-run actions and lifecycle transitions.
  */
 export class SessionHarness {
   readonly store: SessionStore;
   readonly runtime: AgentRuntime;
   readonly maxTurns: number;
+  readonly maxRepairAttempts: number;
   private readonly clock: () => Date;
   private readonly skills: SkillRegistry;
   private readonly tools: ToolRegistry;
   private readonly policy: CapabilityPolicy;
   private readonly workspaceRoot: string | undefined;
   private readonly audit: CapabilityAuditHook | undefined;
+  private readonly environmentConfig: EnvironmentConfig | undefined;
+  private readonly workspaceParentDir: string | undefined;
 
   constructor(options: SessionHarnessOptions) {
     const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
@@ -155,18 +203,38 @@ export class SessionHarness {
         `maxTurns must be an integer between 1 and ${MAX_TURNS_LIMIT}`,
       );
     }
+    const maxRepairAttempts = options.maxRepairAttempts ?? 1;
+    if (
+      !Number.isInteger(maxRepairAttempts) ||
+      maxRepairAttempts < 0 ||
+      maxRepairAttempts > MAX_REPAIR_ATTEMPTS_LIMIT
+    ) {
+      throw new SessionError(
+        "INVALID_OPTIONS",
+        `maxRepairAttempts must be an integer between 0 and ${MAX_REPAIR_ATTEMPTS_LIMIT}`,
+      );
+    }
+    const environmentConfig =
+      options.environment === undefined
+        ? undefined
+        : validateEnvironmentConfig(options.environment.config);
     this.store = options.store;
     this.runtime = options.runtime;
     this.maxTurns = maxTurns;
+    this.maxRepairAttempts = maxRepairAttempts;
     this.clock = options.clock ?? (() => new Date());
     const capabilities = options.capabilities ?? {};
     this.skills = capabilities.skills ?? createBuiltinSkillRegistry();
     this.tools =
       capabilities.tools ??
-      (capabilities.workspaceRoot === undefined ? new ToolRegistry() : createBuiltinToolRegistry());
+      (capabilities.workspaceRoot !== undefined || environmentConfig !== undefined
+        ? createBuiltinToolRegistry()
+        : new ToolRegistry());
     this.policy = validateCapabilityPolicy(capabilities.policy ?? {});
     this.workspaceRoot = normalizeWorkspaceRoot(capabilities.workspaceRoot);
     this.audit = capabilities.audit;
+    this.environmentConfig = environmentConfig;
+    this.workspaceParentDir = options.environment?.workspaceParentDir;
   }
 
   /** Starts a durable session from a free-form request and runs the first turn. */
@@ -180,8 +248,31 @@ export class SessionHarness {
     }
     const repository = resolveRepository(parsed.data.repository);
     assertStateDirOutsideRepository(this.store.stateDir, repository);
-    const session = this.store.create({ ...parsed.data, repository }, { maxTurns: this.maxTurns });
-    return await this.executeTurn(session, {
+    let prepared: { path: string } | undefined;
+    if (this.environmentConfig !== undefined) {
+      prepared = await prepareWorkspace({
+        sourceRepository: repository,
+        config: this.environmentConfig,
+        ...(this.workspaceParentDir === undefined
+          ? {}
+          : { workspaceParentDir: this.workspaceParentDir }),
+        forbiddenRoots: [this.store.stateDir],
+      });
+    }
+    let session: SessionRecord;
+    try {
+      session = this.store.create(
+        { ...parsed.data, repository },
+        {
+          maxTurns: this.maxTurns,
+          ...(prepared === undefined ? {} : { workspacePath: prepared.path }),
+        },
+      );
+    } catch (error) {
+      if (prepared !== undefined) disposeWorkspace(prepared.path);
+      throw error;
+    }
+    return await this.runTurnLoop(session, {
       history: [],
       userMessage: parsed.data.text,
     });
@@ -225,6 +316,7 @@ export class SessionHarness {
     if (current.pendingQuestion === undefined) {
       throw new SessionError("INVALID_TRANSITION", "Waiting session has no pending question");
     }
+    this.resolveSessionWorkspace(current);
     const nextTurn = current.turnCount + 1;
     const now = this.clock().toISOString();
     const historyForRuntime = structuredClone(current.messages);
@@ -250,7 +342,7 @@ export class SessionHarness {
         updatedAt: now,
       };
     });
-    return await this.executeTurn(running, {
+    return await this.runTurnLoop(running, {
       history: historyForRuntime,
       pendingQuestion,
       userMessage: parsedText.data,
@@ -272,19 +364,43 @@ export class SessionHarness {
     return this.store.list();
   }
 
-  private async executeTurn(
+  /** Explicitly removes a session's disposable workspace and clears its path. */
+  cleanupWorkspace(sessionId: string): SessionRecord {
+    const current = this.store.load(sessionId);
+    if (current.workspacePath === undefined) return current;
+    disposeWorkspace(current.workspacePath);
+    const updatedAt = this.clock().toISOString();
+    return this.store.update(sessionId, (session) => {
+      const next: SessionRecord = { ...session, updatedAt };
+      delete next.workspacePath;
+      return next;
+    });
+  }
+
+  private resolveSessionWorkspace(session: SessionRecord): string | undefined {
+    if (session.workspacePath !== undefined) {
+      try {
+        if (statSync(session.workspacePath).isDirectory()) {
+          return realpathSync(session.workspacePath);
+        }
+      } catch (error) {
+        if (error instanceof EnvironmentError) throw error;
+      }
+      throw new EnvironmentError("WORKSPACE_MISSING", "Session workspace is not available");
+    }
+    return this.workspaceRoot;
+  }
+
+  private async invokeRuntimeTurn(
     session: SessionRecord,
-    context: {
-      history: SessionMessage[];
-      pendingQuestion?: string;
-      userMessage: string;
-    },
-  ): Promise<SessionRecord> {
+    context: TurnContext,
+    workspaceRoot: string | undefined,
+  ): Promise<TurnEnvelope> {
     const capabilities = new CapabilityScope({
       skills: this.skills,
       tools: this.tools,
       policy: this.policy,
-      ...(this.workspaceRoot === undefined ? {} : { workspaceRoot: this.workspaceRoot }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
       sessionId: session.id,
       turn: session.turnCount,
       ...(this.audit === undefined ? {} : { audit: this.audit }),
@@ -300,6 +416,7 @@ export class SessionHarness {
         ? {}
         : { pendingQuestion: context.pendingQuestion }),
       userMessage: context.userMessage,
+      ...(context.repairFeedback === undefined ? {} : { repairFeedback: context.repairFeedback }),
       skills: capabilities.skillCatalog(),
       tools: capabilities.toolCatalog(),
     };
@@ -317,46 +434,252 @@ export class SessionHarness {
       this.failSession(session.id, "INVALID_TURN", message);
       throw new SessionError("INVALID_TURN", message);
     }
-    const envelope = parsed.data;
-    const now = this.clock().toISOString();
-    const assistant: SessionMessage = {
-      id: `msg_${session.turnCount}_assistant`,
-      role: "assistant",
-      kind: "message",
-      text: envelope.message,
-      turn: session.turnCount,
-      createdAt: now,
-    };
-    const messageAppend = appendMessage(session.messages, assistant);
-    const storedActions: StoredActionRequest[] = (envelope.actionRequests ?? []).map(
-      (action, index) => ({
-        id: `act_${session.turnCount}_${index}`,
-        turn: session.turnCount,
-        kind: action.kind,
-        summary: action.summary,
+    return parsed.data;
+  }
+
+  private async runTurnLoop(session: SessionRecord, initial: TurnContext): Promise<SessionRecord> {
+    const workspaceRoot = this.resolveSessionWorkspace(session);
+    let current = session;
+    let context = initial;
+    let activePublish: ActivePublish | undefined;
+    while (true) {
+      const envelope = await this.invokeRuntimeTurn(current, context, workspaceRoot);
+      const publishRequests = (envelope.actionRequests ?? []).filter(
+        (action) => action.kind === "publish_change",
+      );
+      if (publishRequests.length > 1) {
+        const message = "At most one publish_change action is allowed per turn";
+        this.failSession(current.id, "INVALID_ACTION", message);
+        throw new SessionError("INVALID_ACTION", message);
+      }
+      const now = this.clock().toISOString();
+      const assistant: SessionMessage = {
+        id: `msg_${current.turnCount}_assistant`,
+        role: "assistant",
+        kind: "message",
+        text: envelope.message,
+        turn: current.turnCount,
         createdAt: now,
-      }),
-    );
-    const actionAppend = appendActions(session.actionRequests, storedActions);
+      };
+      const messageAppend = appendMessage(current.messages, assistant);
+      const storedActions: StoredActionRequest[] = (envelope.actionRequests ?? []).map(
+        (action, index) => ({
+          id: `act_${current.turnCount}_${index}`,
+          turn: current.turnCount,
+          kind: action.kind,
+          summary: action.summary,
+          ...(action.kind === "propose_split" && action.items !== undefined
+            ? { items: structuredClone(action.items) }
+            : {}),
+          createdAt: now,
+        }),
+      );
+      const actionAppend = appendActions(current.actionRequests, storedActions);
+      current = this.store.update(current.id, (existing) => ({
+        ...existing,
+        status: "running",
+        messages: messageAppend.items,
+        actionRequests: actionAppend.items,
+        historyTruncated:
+          existing.historyTruncated || messageAppend.truncated || actionAppend.truncated,
+        pendingQuestion: undefined,
+        error: undefined,
+        updatedAt: now,
+      }));
+
+      const requests = envelope.actionRequests ?? [];
+      for (let index = 0; index < requests.length; index += 1) {
+        const action = requests[index];
+        const stored = storedActions[index];
+        if (action === undefined || stored === undefined) continue;
+        if (action.kind !== "propose_split") continue;
+        const result: ActionResult = {
+          id: stored.id.replace(/^act_/, "res_"),
+          actionId: stored.id,
+          turn: stored.turn,
+          dryRun: true,
+          kind: "propose_split",
+          status: "recorded",
+          summary: action.summary,
+          proposal: {
+            summary: action.summary,
+            ...(action.items === undefined ? {} : { items: structuredClone(action.items) }),
+          },
+          createdAt: now,
+        };
+        current = this.addActionResult(current, result, now);
+      }
+
+      const publishIndex = requests.findIndex((action) => action.kind === "publish_change");
+      if (publishIndex === -1) {
+        if (activePublish !== undefined) {
+          const result = this.buildPublishResult(
+            activePublish.original,
+            "blocked",
+            activePublish.attempts,
+            activePublish.checks,
+            activePublish.workspace,
+            "checks_failed",
+            now,
+          );
+          current = this.addActionResult(current, result, now);
+        }
+        return this.finalizeEnvelope(current, envelope, now);
+      }
+      const publishAction = requests[publishIndex];
+      const publishStored = storedActions[publishIndex];
+      if (publishAction?.kind !== "publish_change" || publishStored === undefined) {
+        return this.finalizeEnvelope(current, envelope, now);
+      }
+      const attemptNumber = activePublish === undefined ? 1 : activePublish.attempts + 1;
+      const original = activePublish?.original ?? publishStored;
+      const evaluation = await evaluatePublishChecks({
+        ...(this.environmentConfig === undefined ? {} : { config: this.environmentConfig }),
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      });
+      if (evaluation.status === "ready") {
+        const result = this.buildPublishResult(
+          original,
+          "ready",
+          attemptNumber,
+          evaluation.checks.map(clipStoredCommandResult),
+          evaluation.workspace,
+          undefined,
+          now,
+        );
+        current = this.addActionResult(current, result, now);
+        return this.finalizeEnvelope(current, envelope, now);
+      }
+      if (evaluation.status === "blocked") {
+        const result = this.buildPublishResult(
+          original,
+          "blocked",
+          attemptNumber,
+          evaluation.checks.map(clipStoredCommandResult),
+          evaluation.workspace,
+          evaluation.reason,
+          now,
+        );
+        current = this.addActionResult(current, result, now);
+        return this.finalizeEnvelope(current, envelope, now);
+      }
+      const checks = evaluation.checks.map(clipStoredCommandResult);
+      const effectiveMaxTurns = Math.min(current.maxTurns, this.maxTurns);
+      const canRepair =
+        attemptNumber <= this.maxRepairAttempts && current.turnCount < effectiveMaxTurns;
+      if (canRepair) {
+        activePublish = {
+          original,
+          attempts: attemptNumber,
+          checks,
+          workspace: evaluation.workspace,
+          feedback: evaluation.feedback,
+        };
+        const nextTurn = current.turnCount + 1;
+        const repairNow = this.clock().toISOString();
+        const historyForRuntime = structuredClone(current.messages);
+        const repairMessage: SessionMessage = {
+          id: `msg_${nextTurn}_user`,
+          role: "user",
+          kind: "repair_feedback",
+          text: evaluation.feedback,
+          turn: nextTurn,
+          createdAt: repairNow,
+        };
+        const appended = appendMessage(current.messages, repairMessage);
+        current = this.store.update(current.id, (existing) => ({
+          ...existing,
+          status: "running",
+          turnCount: nextTurn,
+          messages: appended.items,
+          historyTruncated: existing.historyTruncated || appended.truncated,
+          pendingQuestion: undefined,
+          error: undefined,
+          updatedAt: repairNow,
+        }));
+        context = {
+          history: historyForRuntime,
+          userMessage: evaluation.feedback,
+          repairFeedback: evaluation.feedback,
+        };
+        continue;
+      }
+      const reason: PublishBlockedReason =
+        attemptNumber <= this.maxRepairAttempts ? "turn_limit" : "checks_failed";
+      const result = this.buildPublishResult(
+        original,
+        "blocked",
+        attemptNumber,
+        checks,
+        evaluation.workspace,
+        reason,
+        now,
+      );
+      current = this.addActionResult(current, result, now);
+      return this.finalizeEnvelope(current, envelope, now);
+    }
+  }
+
+  private addActionResult(
+    session: SessionRecord,
+    result: ActionResult,
+    updatedAt: string,
+  ): SessionRecord {
+    const combined = [...session.actionResults, result];
+    const truncated = combined.length > MAX_ACTION_RESULTS;
+    const actionResults = truncated ? combined.slice(-MAX_ACTION_RESULTS) : combined;
+    return this.store.update(session.id, (existing) => ({
+      ...existing,
+      actionResults,
+      historyTruncated: existing.historyTruncated || truncated,
+      updatedAt,
+    }));
+  }
+
+  private buildPublishResult(
+    original: StoredActionRequest,
+    status: "ready" | "blocked",
+    attempts: number,
+    checks: CommandResult[],
+    workspace: WorkspaceState | undefined,
+    reason: PublishBlockedReason | undefined,
+    createdAt: string,
+  ): PublishActionResult {
+    return {
+      id: original.id.replace(/^act_/, "res_"),
+      actionId: original.id,
+      turn: original.turn,
+      dryRun: true,
+      kind: "publish_change",
+      status,
+      summary: original.summary,
+      attempts,
+      checks: structuredClone(checks),
+      ...(workspace === undefined ? {} : { workspace: structuredClone(workspace) }),
+      ...(reason === undefined ? {} : { reason }),
+      createdAt,
+    };
+  }
+
+  private finalizeEnvelope(
+    session: SessionRecord,
+    envelope: TurnEnvelope,
+    updatedAt: string,
+  ): SessionRecord {
     const waiting = envelope.question !== undefined;
-    const next: SessionRecord = {
-      ...session,
+    return this.store.update(session.id, (existing) => ({
+      ...existing,
       status: waiting ? "waiting_for_answer" : "done",
-      messages: messageAppend.items,
-      actionRequests: actionAppend.items,
-      historyTruncated:
-        session.historyTruncated || messageAppend.truncated || actionAppend.truncated,
       pendingQuestion: waiting
         ? {
-            turn: session.turnCount,
+            turn: existing.turnCount,
             text: envelope.question?.text ?? "",
-            askedAt: now,
+            askedAt: updatedAt,
           }
         : undefined,
       error: undefined,
-      updatedAt: now,
-    };
-    return this.store.update(session.id, () => next);
+      updatedAt,
+    }));
   }
 
   private failSession(sessionId: string, code: string, message: string): SessionRecord {

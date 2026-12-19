@@ -7,16 +7,21 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** P0.3 capability layer on the P0.2 session skeleton. The CLI supports
-local dry-run `run`, `respond`, `status`, `list` and `stop` commands backed by a
-JSON scripted runtime double; durable sessions store bounded, strictly validated
-records under a private host state directory. Built-in markdown skills are
-discoverable/read on demand, and a host-owned tool registry exposes scoped,
-workspace-confined repository tools (`read`, `glob`, `grep`, `edit`, `write`)
-through per-session capability policy and audit hooks. Real Foundry
-models/tools, disposable workspaces and repository environment checks arrive in
-later P0 slices. See the collective parent issue for fundamentals, milestones and
-linked work across Foundry, Assay, foundry-plugins and Smith:
+**Status:** P0.4 repository environment and dry-run action harness. The CLI
+supports local dry-run `run`, `respond`, `status`, `list` and `stop` commands
+backed by a JSON scripted runtime double; durable sessions store bounded,
+strictly validated records under a private host state directory. Built-in
+markdown skills are discoverable/read on demand, and a host-owned tool registry
+exposes scoped, workspace-confined repository tools (`read`, `glob`, `grep`,
+`edit`, `write`) through per-session capability policy and audit hooks.
+Host-supplied environment configs prepare private disposable workspace copies
+(excluding source `.git`, with a clean Git baseline), run configured argv checks
+for `publish_change` requests, capture bounded diff/status evidence, record
+dry-run ready/blocked action results and feed bounded failure output back for a
+configured repair attempt. Real Foundry models/tools, live runner smoke and
+remote integrations arrive in later P0/later phases. See the collective parent
+issue for fundamentals, milestones and linked work across Foundry, Assay,
+foundry-plugins and Smith:
 
 - [Smith fundamentals and collective roadmap](https://github.com/atypica-uk/smith/issues/1)
 
