@@ -621,7 +621,7 @@ deterministic outputs (with an optional failure handler). The opt-in
 `Authorization` header, bounds responses/timeouts, maps rate-limit/permission/
 not-found/rejected/malformed responses to safe failure codes, redacts echoed
 tokens from outputs/errors/PR refs/commit SHAs, and uploads bounded workspace
-changes (max 100 files, 256 KiB per file, 1 MiB total) through the GitHub Git
+changes (max 100 files, 256,000 bytes per file, 1,000,000 bytes total) through the GitHub Git
 Data API for branch + draft PR creation or PR code pushes. There is no merge
 or auto-approval path. Full action payloads, validations, scopes and deferred
 multi-call atomicity notes are in

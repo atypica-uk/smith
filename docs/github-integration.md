@@ -160,8 +160,10 @@ the write adapter is called:
 4. No changed path matches the built-in protected paths (`.github/**`,
    `**/.env`, `**/.env.*`, `**/*.pem`, `**/*.key`, `**/*.p12`,
    `**/secrets/**`, `**/CODEOWNERS`), host-supplied `protectedPaths` globs, or a
-   host `isProtectedPath(path)` callback returning true
-   (`PROTECTED_PATH_BLOCKED`, `PROTECTED_PATH_CHECK_FAILED` on callback error).
+   host `isProtectedPath(path)` callback returning boolean true
+   (`PROTECTED_PATH_BLOCKED`; non-boolean returns, promises or throws fail
+   closed with `PROTECTED_PATH_CHECK_FAILED`). Paths containing control
+   characters (including newlines) are rejected with `CODE_GATE_INVALID_PATH`.
 5. The captured diff contains no built-in credential patterns (GitHub tokens,
    `github_pat_`, `sk-`, AWS keys, Slack tokens, Google API keys, private-key
    headers) and the optional host `secretScanner` callback finds nothing
@@ -187,8 +189,10 @@ split issues, labels and status actions do not run the code gate.
   `GITHUB_PERMISSION_DENIED`; `404` → `GITHUB_NOT_FOUND`; `422` →
   `GITHUB_REJECTED`; non-JSON or schema-mismatched success responses →
   `GITHUB_INVALID_RESPONSE`. Raw response bodies and tokens never enter
-  errors, session records or action output; echoed tokens are redacted and a
-  token appearing in PR refs/commit SHAs fails closed.
+  errors, session records or action output; echoed tokens in content/IDs are
+  redacted and a token appearing in PR refs or Git ref/commit/tree/blob SHAs
+  fails closed with `GITHUB_INVALID_RESPONSE`. Missing credential resolution
+  fails with `GITHUB_AUTH_UNAVAILABLE` before any request.
 - `github.comment` POSTs `issues/{number}/comments`; labels use
   `issues/{number}/labels`; status PATCHes `issues/{number}`; split issues POST
   `issues` sequentially; PR metadata PATCHes `pulls/{number}`.
@@ -196,7 +200,9 @@ split issues, labels and status actions do not run the code gate.
   files as bounded Git blobs (deleted files become `sha: null` tree entries,
   max 100 files / 256 KB per file / 1 MB total), creates a tree/commit,
   creates `refs/heads/<headBranch>`, then POSTs `pulls` with `draft: true`. It
-  requires both a passed gate and local workspace evidence.
+  requires a passed gate whose checks/file-count/diff SHA-256 evidence matches
+  the supplied workspace, and local workspace evidence (direct calls without
+  matching gate evidence fail closed with `CODE_GATE_REQUIRED`).
 - `github.update_pr` with `pushChanges: true` resolves the PR head branch,
   uploads changed workspace files, advances that branch without force, then
   patches title/body if provided. Without `pushChanges` only the PR metadata

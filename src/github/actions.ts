@@ -395,6 +395,14 @@ export interface GitHubHostActionsOptions {
   dryRun?: boolean;
 }
 
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function globToRegExp(pattern: string): RegExp {
   let output = "^";
   for (let index = 0; index < pattern.length; index += 1) {
@@ -417,7 +425,7 @@ function globToRegExp(pattern: string): RegExp {
       output += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(`${output}$`);
+  return new RegExp(`${output}$`, "s");
 }
 
 function validateProtectedPatterns(patterns: readonly string[] | undefined): RegExp[] {
@@ -554,6 +562,10 @@ async function evaluateCodeGate(input: {
     const reason = "CODE_GATE_NO_CHANGES";
     return { passed: false, reason, evidence: blockedEvidence(reason, checks, workspace) };
   }
+  if (workspace.changedFiles.some((file) => hasControlCharacters(file))) {
+    const reason = "CODE_GATE_INVALID_PATH";
+    return { passed: false, reason, evidence: blockedEvidence(reason, checks, workspace) };
+  }
   let protectedBlocked = false;
   let protectedFailed = false;
   for (const file of workspace.changedFiles) {
@@ -563,7 +575,12 @@ async function evaluateCodeGate(input: {
     }
     if (input.isProtectedPath !== undefined) {
       try {
-        if (input.isProtectedPath(file) === true) {
+        const protectedResult = input.isProtectedPath(file);
+        if (typeof protectedResult !== "boolean") {
+          protectedFailed = true;
+          break;
+        }
+        if (protectedResult) {
           protectedBlocked = true;
           break;
         }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -8,6 +9,7 @@ import {
   MAX_GITHUB_ACTION_CHANGED_FILES,
   MAX_GITHUB_ACTION_FILE_BYTES,
   MAX_GITHUB_ACTION_TOTAL_FILE_BYTES,
+  isCodeChangingGitHubAction,
   type GitHubActionAdapter,
   type GitHubActionAdapterInput,
   type GitHubActionPayload,
@@ -88,6 +90,22 @@ interface PreparedFile {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function includesToken(value: string | undefined, token: string | undefined): boolean {
+  return token !== undefined && (value?.toLowerCase().includes(token.toLowerCase()) ?? false);
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 function redactString(value: string, token: string | undefined): string {
@@ -181,7 +199,7 @@ function collectWorkspaceChanges(
       typeof relative !== "string" ||
       relative.length === 0 ||
       relative.length > 1_024 ||
-      relative.includes("\0") ||
+      hasControlCharacters(relative) ||
       relative.includes("\\") ||
       path.isAbsolute(relative) ||
       /^[A-Za-z]:/.test(relative) ||
@@ -308,6 +326,34 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
     ) {
       return failed("REPOSITORY_NOT_ALLOWED", false);
     }
+    if (isCodeChangingGitHubAction(actionParsed.data, payload)) {
+      const gate = input.gate;
+      const workspace = input.workspace;
+      if (
+        gate === undefined ||
+        gate.gate !== "passed" ||
+        gate.reason !== undefined ||
+        !Array.isArray(gate.checks) ||
+        gate.checks.length === 0 ||
+        typeof gate.diffSha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(gate.diffSha256) ||
+        !Number.isInteger(gate.changedFileCount) ||
+        (gate.changedFileCount ?? 0) < 1 ||
+        gate.workspaceDirty !== true ||
+        gate.workspaceTruncated !== false ||
+        input.workspaceRoot === undefined ||
+        workspace === undefined ||
+        workspace.truncated ||
+        !workspace.dirty ||
+        workspace.changedFiles.length === 0 ||
+        sha256(workspace.diff) !== gate.diffSha256 ||
+        workspace.changedFiles.length !== gate.changedFileCount ||
+        workspace.dirty !== gate.workspaceDirty ||
+        workspace.truncated !== gate.workspaceTruncated
+      ) {
+        return failed("CODE_GATE_REQUIRED", false);
+      }
+    }
     const tokenResult = await this.resolveToken();
     if (!tokenResult.ok) return tokenResult.result;
     const token = tokenResult.token;
@@ -328,7 +374,7 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
   }
 
   private async resolveToken(): Promise<
-    { ok: true; token: string | undefined } | { ok: false; result: HostActionAdapterResult }
+    { ok: true; token: string } | { ok: false; result: HostActionAdapterResult }
   > {
     let token: string | undefined;
     try {
@@ -336,7 +382,6 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
     } catch {
       return { ok: false, result: failed("GITHUB_AUTH_UNAVAILABLE", false) };
     }
-    if (token === undefined) return { ok: true, token: undefined };
     if (
       typeof token !== "string" ||
       token.length === 0 ||
@@ -620,6 +665,9 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
         GitObjectSchema,
       );
       if (!blob.ok) return blob;
+      if (includesToken(blob.value.sha, token)) {
+        return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+      }
       treeEntries.push({
         path: file.path,
         mode: "100644",
@@ -635,6 +683,9 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
       GitObjectSchema,
     );
     if (!tree.ok) return tree;
+    if (includesToken(tree.value.sha, token)) {
+      return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+    }
     const commit = await this.send(
       token,
       "POST",
@@ -643,6 +694,9 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
       GitObjectSchema,
     );
     if (!commit.ok) return commit;
+    if (includesToken(commit.value.sha, token)) {
+      return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+    }
     const commitSha = commit.value.sha.toLowerCase();
     if (createBranch) {
       const created = await this.send(
@@ -653,6 +707,12 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
         UpdatedRefSchema,
       );
       if (!created.ok) return created;
+      if (
+        includesToken(created.value.ref, token) ||
+        includesToken(created.value.object?.sha, token)
+      ) {
+        return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+      }
     } else {
       const updated = await this.send(
         token,
@@ -662,6 +722,12 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
         UpdatedRefSchema,
       );
       if (!updated.ok) return updated;
+      if (
+        includesToken(updated.value.ref, token) ||
+        includesToken(updated.value.object?.sha, token)
+      ) {
+        return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+      }
     }
     return { ok: true, commitSha };
   }
@@ -683,6 +749,9 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
       GitRefSchema,
     );
     if (!ref.ok) return ref;
+    if (includesToken(ref.value.object.sha, token)) {
+      return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+    }
     const parentSha = ref.value.object.sha.toLowerCase();
     const commit = await this.send(
       token,
@@ -692,6 +761,9 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
       GitCommitSchema,
     );
     if (!commit.ok) return commit;
+    if (includesToken(commit.value.tree.sha, token)) {
+      return { ok: false, result: failed("GITHUB_INVALID_RESPONSE", true) };
+    }
     return { ok: true, parentSha, treeSha: commit.value.tree.sha.toLowerCase() };
   }
 
@@ -767,7 +839,7 @@ export class GitHubHttpActionAdapter implements GitHubActionAdapter {
         PullHeadSchema,
       );
       if (!pull.ok) return pull.result;
-      if (token !== undefined && pull.value.head.ref.toLowerCase().includes(token.toLowerCase())) {
+      if (includesToken(pull.value.head.ref, token) || includesToken(pull.value.base.ref, token)) {
         return failed("GITHUB_INVALID_RESPONSE", true);
       }
       if (!GitHubRefSchema.safeParse(pull.value.head.ref).success) {

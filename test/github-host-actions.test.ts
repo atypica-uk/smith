@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -132,6 +133,7 @@ function actionInput(
   extra: Partial<{
     workspaceRoot: string;
     workspace: WorkspaceState;
+    gate: Record<string, unknown>;
     actor: string;
   }> = {},
 ) {
@@ -155,6 +157,17 @@ function workspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState
     diff: "diff --git a/src/app.ts b/src/app.ts\n+export const value = 2;\n",
     truncated: false,
     ...overrides,
+  };
+}
+
+function gateFor(workspace: WorkspaceState) {
+  return {
+    gate: "passed",
+    checks: [{ name: "check", exitCode: 0, timedOut: false }],
+    changedFileCount: workspace.changedFiles.length,
+    workspaceDirty: workspace.dirty,
+    diffSha256: createHash("sha256").update(workspace.diff, "utf8").digest("hex"),
+    workspaceTruncated: workspace.truncated,
   };
 }
 
@@ -901,6 +914,86 @@ describe("GitHub host action coordinator, approvals and gates", () => {
     expect(scannerAdapter.calls).toEqual([]);
   });
 
+  it("blocks control-character paths and non-boolean protected-path callbacks fail-closed", async () => {
+    const environment = envConfig("pass");
+    const newlineRuntime = new WriteThenActionRuntime([
+      { path: ".github/workflows/x\n.yml", content: "name: ci\n" },
+    ]);
+    const newlineAdapter = new GitHubFixtureActionAdapter();
+    const newlineHarness = new SessionHarness({
+      store: new SessionStore({ stateDir: tempDir("smith-actions-state-") }),
+      runtime: newlineRuntime,
+      environment: {
+        config: environment,
+        workspaceParentDir: tempDir("smith-actions-parent-"),
+      },
+      capabilities: { policy: { allowWrite: true } },
+      hostActions: createGitHubHostActions({
+        adapter: newlineAdapter,
+        allowedRepositories: ["atypica/smith"],
+        allowedActors: ["alice"],
+        environment,
+        dryRun: false,
+      }),
+    });
+    const newlineWaiting = await newlineHarness.start({
+      source: "local",
+      repository: fixtureRepo(),
+      text: "Touch a workflow path containing a newline.",
+    });
+    const newlineResult = await newlineHarness.approve(
+      newlineWaiting.id,
+      newlineWaiting.pendingApproval?.id ?? "",
+      { actor: "alice" },
+    );
+    expect(newlineResult.error?.code).toBe("CODE_GATE_INVALID_PATH");
+    expect(newlineResult.actionResults[0]).toMatchObject({
+      status: "failed",
+      reason: "CODE_GATE_INVALID_PATH",
+    });
+    expect(newlineAdapter.calls).toEqual([]);
+
+    for (const badCallback of [
+      (() => "yes") as unknown as (relativePath: string) => boolean,
+      (() => Promise.resolve(true)) as unknown as (relativePath: string) => boolean,
+      (() => {
+        throw new Error("callback failure");
+      }) as unknown as (relativePath: string) => boolean,
+    ]) {
+      const callbackRuntime = new WriteThenActionRuntime([{ path: "src/ok.ts", content: "ok\n" }]);
+      const callbackAdapter = new GitHubFixtureActionAdapter();
+      const callbackHarness = new SessionHarness({
+        store: new SessionStore({ stateDir: tempDir("smith-actions-state-") }),
+        runtime: callbackRuntime,
+        environment: {
+          config: environment,
+          workspaceParentDir: tempDir("smith-actions-parent-"),
+        },
+        capabilities: { policy: { allowWrite: true } },
+        hostActions: createGitHubHostActions({
+          adapter: callbackAdapter,
+          allowedRepositories: ["atypica/smith"],
+          allowedActors: ["alice"],
+          environment,
+          isProtectedPath: badCallback,
+          dryRun: false,
+        }),
+      });
+      const callbackWaiting = await callbackHarness.start({
+        source: "local",
+        repository: fixtureRepo(),
+        text: "Invalid protected path callback.",
+      });
+      const callbackResult = await callbackHarness.approve(
+        callbackWaiting.id,
+        callbackWaiting.pendingApproval?.id ?? "",
+        { actor: "alice" },
+      );
+      expect(callbackResult.error?.code).toBe("PROTECTED_PATH_CHECK_FAILED");
+      expect(callbackAdapter.calls).toEqual([]);
+    }
+  });
+
   it("applies the code gate only to PR updates that push code", async () => {
     const repo = fixtureRepo();
     const metadataRuntime = new ScriptedRuntimeDouble([
@@ -1248,8 +1341,25 @@ describe("GitHub HTTP action adapter", () => {
       },
     );
 
+    let missingTokenFetchCalls = 0;
+    const missingToken = new GitHubHttpActionAdapter({
+      fetch: async () => {
+        missingTokenFetchCalls += 1;
+        return new Response(JSON.stringify({ id: 1 }), { status: 200 });
+      },
+    });
+    expect(
+      await missingToken.execute(actionInput("github.comment", defaultCommentPayload)),
+    ).toEqual({
+      status: "failed",
+      reason: "GITHUB_AUTH_UNAVAILABLE",
+      remoteAttempted: false,
+    });
+    expect(missingTokenFetchCalls).toBe(0);
+
     let fetchCalls = 0;
     const allowlisted = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       allowedRepositories: ["atypica/smith"],
       fetch: async () => {
         fetchCalls += 1;
@@ -1316,6 +1426,10 @@ describe("GitHub HTTP action adapter", () => {
         return response;
       },
     });
+    const draftWorkspace = workspaceState({
+      changedFiles: ["src/app.ts", "src/deleted.ts"],
+      status: "M  src/app.ts\nD  src/deleted.ts\n",
+    });
     const result = await adapter.execute(
       actionInput(
         "github.create_draft_pr",
@@ -1329,10 +1443,8 @@ describe("GitHub HTTP action adapter", () => {
         },
         {
           workspaceRoot,
-          workspace: workspaceState({
-            changedFiles: ["src/app.ts", "src/deleted.ts"],
-            status: "M  src/app.ts\nD  src/deleted.ts\n",
-          }),
+          workspace: draftWorkspace,
+          gate: gateFor(draftWorkspace),
         },
       ),
     );
@@ -1389,9 +1501,6 @@ describe("GitHub HTTP action adapter", () => {
       );
     }
 
-    const notDraft = new GitHubHttpActionAdapter({
-      fetch: async () => new Response(JSON.stringify({ number: 1, draft: false }), { status: 201 }),
-    });
     let stage = 0;
     const sequence = [
       new Response(JSON.stringify({ object: { sha: shaA } }), { status: 200 }),
@@ -1403,6 +1512,7 @@ describe("GitHub HTTP action adapter", () => {
       new Response(JSON.stringify({ number: 1, draft: false }), { status: 201 }),
     ];
     const notDraftAdapter = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       fetch: async () => {
         stage += 1;
         const response = sequence.shift();
@@ -1410,6 +1520,7 @@ describe("GitHub HTTP action adapter", () => {
         return response;
       },
     });
+    const notDraftWorkspace = workspaceState({ changedFiles: ["src/app.ts"] });
     expect(
       await notDraftAdapter.execute(
         actionInput(
@@ -1421,7 +1532,11 @@ describe("GitHub HTTP action adapter", () => {
             title: "Not draft",
             commitMessage: "fix",
           },
-          { workspaceRoot, workspace: workspaceState({ changedFiles: ["src/app.ts"] }) },
+          {
+            workspaceRoot,
+            workspace: notDraftWorkspace,
+            gate: gateFor(notDraftWorkspace),
+          },
         ),
       ),
     ).toMatchObject({
@@ -1430,7 +1545,6 @@ describe("GitHub HTTP action adapter", () => {
       remoteAttempted: true,
     });
     expect(stage).toBe(7);
-    void notDraft;
   });
 
   it("updates PR metadata and pushes code to an existing PR branch with mocked HTTP", async () => {
@@ -1455,6 +1569,7 @@ describe("GitHub HTTP action adapter", () => {
       new Response(JSON.stringify({ number: 7 }), { status: 200 }),
     ];
     const adapter = new GitHubHttpActionAdapter({
+      token: "ghp_update-secret",
       fetch: async (url, init) => {
         calls.push({ url, init });
         const response = responses.shift();
@@ -1462,6 +1577,7 @@ describe("GitHub HTTP action adapter", () => {
         return response;
       },
     });
+    const pullWorkspace = workspaceState();
     const result = await adapter.execute(
       actionInput(
         "github.update_pr",
@@ -1473,7 +1589,7 @@ describe("GitHub HTTP action adapter", () => {
           pushChanges: true,
           commitMessage: "fix: update PR",
         },
-        { workspaceRoot, workspace: workspaceState() },
+        { workspaceRoot, workspace: pullWorkspace, gate: gateFor(pullWorkspace) },
       ),
     );
     expect(result).toMatchObject({
@@ -1506,6 +1622,7 @@ describe("GitHub HTTP action adapter", () => {
     mkdirSync(path.join(forkWorkspace, "src"), { recursive: true });
     writeFileSync(path.join(forkWorkspace, "src/app.ts"), "changed\n");
     const forkAdapter = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       fetch: async () =>
         new Response(
           JSON.stringify({
@@ -1525,7 +1642,11 @@ describe("GitHub HTTP action adapter", () => {
             pushChanges: true,
             commitMessage: "fix: fork",
           },
-          { workspaceRoot: forkWorkspace, workspace: workspaceState() },
+          {
+            workspaceRoot: forkWorkspace,
+            workspace: workspaceState(),
+            gate: gateFor(workspaceState()),
+          },
         ),
       ),
     ).toEqual({
@@ -1535,6 +1656,7 @@ describe("GitHub HTTP action adapter", () => {
     });
 
     const sameBranchAdapter = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       fetch: async () =>
         new Response(
           JSON.stringify({
@@ -1554,7 +1676,11 @@ describe("GitHub HTTP action adapter", () => {
             pushChanges: true,
             commitMessage: "fix: same branch",
           },
-          { workspaceRoot: forkWorkspace, workspace: workspaceState() },
+          {
+            workspaceRoot: forkWorkspace,
+            workspace: workspaceState(),
+            gate: gateFor(workspaceState()),
+          },
         ),
       ),
     ).toEqual({
@@ -1565,6 +1691,7 @@ describe("GitHub HTTP action adapter", () => {
 
     const metadataCalls: string[] = [];
     const metadataAdapter = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       fetch: async (url, init) => {
         metadataCalls.push(`${init.method} ${url}`);
         return new Response(JSON.stringify({ number: 7 }), { status: 200 });
@@ -1584,6 +1711,44 @@ describe("GitHub HTTP action adapter", () => {
     expect(metadataCalls).toEqual(["PATCH https://api.github.com/repos/atypica/smith/pulls/7"]);
   });
 
+  it("fails closed when a GitHub write response echoes the token in commit SHAs", async () => {
+    const workspaceRoot = tempDir("smith-actions-workspace-");
+    mkdirSync(path.join(workspaceRoot, "src"), { recursive: true });
+    writeFileSync(path.join(workspaceRoot, "src/app.ts"), "changed\n");
+    const hexToken = "deadbeefdeadbeefdeadbeef";
+    const workspace = workspaceState();
+    let calls = 0;
+    const adapter = new GitHubHttpActionAdapter({
+      token: hexToken,
+      fetch: async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ object: { sha: hexToken.toUpperCase() } }), {
+          status: 200,
+        });
+      },
+    });
+    const result = await adapter.execute(
+      actionInput(
+        "github.create_draft_pr",
+        {
+          repository: "atypica/smith",
+          baseBranch: "main",
+          headBranch: "feature/fix",
+          title: "Fix",
+          commitMessage: "fix",
+        },
+        { workspaceRoot, workspace, gate: gateFor(workspace) },
+      ),
+    );
+    expect(result).toEqual({
+      status: "failed",
+      reason: "GITHUB_INVALID_RESPONSE",
+      remoteAttempted: true,
+    });
+    expect(JSON.stringify(result)).not.toContain(hexToken);
+    expect(calls).toBe(1);
+  });
+
   it("rejects local workspace preflight violations before any HTTP call", async () => {
     const workspaceRoot = tempDir("smith-actions-workspace-");
     mkdirSync(path.join(workspaceRoot, "src"), { recursive: true });
@@ -1593,6 +1758,7 @@ describe("GitHub HTTP action adapter", () => {
     symlinkSync(path.join(outside, "secret.txt"), path.join(workspaceRoot, "src/link.ts"));
     let calls = 0;
     const adapter = new GitHubHttpActionAdapter({
+      token: "ghp_test-secret",
       fetch: async () => {
         calls += 1;
         return new Response("{}", { status: 200 });
@@ -1605,11 +1771,13 @@ describe("GitHub HTTP action adapter", () => {
       title: "Fix",
       commitMessage: "fix",
     };
+    const linkWorkspace = workspaceState({ changedFiles: ["src/link.ts"] });
     expect(
       await adapter.execute(
         actionInput("github.create_draft_pr", payload, {
           workspaceRoot,
-          workspace: workspaceState({ changedFiles: ["src/link.ts"] }),
+          workspace: linkWorkspace,
+          gate: gateFor(linkWorkspace),
         }),
       ),
     ).toEqual({
@@ -1617,13 +1785,15 @@ describe("GitHub HTTP action adapter", () => {
       reason: "WORKSPACE_INVALID_FILE",
       remoteAttempted: false,
     });
+    const manyWorkspace = workspaceState({
+      changedFiles: Array.from({ length: 101 }, (_, index) => `src/file-${index}.ts`),
+    });
     expect(
       await adapter.execute(
         actionInput("github.create_draft_pr", payload, {
           workspaceRoot,
-          workspace: workspaceState({
-            changedFiles: Array.from({ length: 101 }, (_, index) => `src/file-${index}.ts`),
-          }),
+          workspace: manyWorkspace,
+          gate: gateFor(manyWorkspace),
         }),
       ),
     ).toEqual({
@@ -1631,11 +1801,13 @@ describe("GitHub HTTP action adapter", () => {
       reason: "WORKSPACE_TOO_MANY_FILES",
       remoteAttempted: false,
     });
+    const escapeWorkspace = workspaceState({ changedFiles: ["../escape.ts"] });
     expect(
       await adapter.execute(
         actionInput("github.create_draft_pr", payload, {
           workspaceRoot,
-          workspace: workspaceState({ changedFiles: ["../escape.ts"] }),
+          workspace: escapeWorkspace,
+          gate: gateFor(escapeWorkspace),
         }),
       ),
     ).toEqual({
@@ -1643,9 +1815,22 @@ describe("GitHub HTTP action adapter", () => {
       reason: "WORKSPACE_INVALID_PATH",
       remoteAttempted: false,
     });
+    const noGateWorkspace = workspaceState();
+    expect(
+      await adapter.execute(
+        actionInput("github.create_draft_pr", payload, {
+          workspaceRoot,
+          workspace: noGateWorkspace,
+        }),
+      ),
+    ).toEqual({
+      status: "failed",
+      reason: "CODE_GATE_REQUIRED",
+      remoteAttempted: false,
+    });
     expect(await adapter.execute(actionInput("github.create_draft_pr", payload))).toEqual({
       status: "failed",
-      reason: "CODE_GATE_NO_WORKSPACE",
+      reason: "CODE_GATE_REQUIRED",
       remoteAttempted: false,
     });
     expect(calls).toBe(0);
