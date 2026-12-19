@@ -560,9 +560,9 @@ and dry runs. `GitHubHttpContextAdapter` is the opt-in live read-only adapter:
 it requires HTTPS, sends host-held credentials only in the request
 `Authorization` header (never prompts, tool input, outputs or errors), bounds
 each response and timeout, supports mocked `fetch` in offline tests and
-redacts the host token from fetched text, identifiers, commit fields and
-normalized errors (failing closed if a token appears in a hash-like commit
-SHA). It has no write methods. Real-network live reads are never part of `mise run test`/CI; hosts
+redacts the host token from fetched text, identifiers, PR base/head refs,
+commit fields and normalized errors (failing closed if a token appears in a
+hash-like commit SHA or PR ref). It has no write methods. Real-network live reads are never part of `mise run test`/CI; hosts
 that opt in wire a token source and allowlist explicitly:
 
 ```ts

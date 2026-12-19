@@ -690,8 +690,8 @@ export class GitHubHttpContextAdapter implements GitHubContextAdapter {
       state: value.state,
       draft: value.draft,
       author: normalizeLogin(value.user.login, token),
-      baseRef: value.base?.ref,
-      headRef: value.head?.ref,
+      baseRef: value.base?.ref === undefined ? undefined : redactString(value.base.ref, token),
+      headRef: value.head?.ref === undefined ? undefined : redactString(value.head.ref, token),
       updatedAt: value.updated_at,
       url: normalizeUrl(value.html_url, token),
     });

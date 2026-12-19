@@ -1396,6 +1396,42 @@ describe("GitHub HTTP read-only context adapter", () => {
     expect(failure.message).not.toContain(hexToken);
   });
 
+  it("fails closed when base or head refs echo the host token", async () => {
+    const token = "ghp_superSecretToken123";
+    const adapter = new GitHubHttpContextAdapter({
+      token,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            number: 7,
+            title: "HTTP PR",
+            body: "Body",
+            state: "open",
+            draft: true,
+            user: { login: "bob" },
+            base: { ref: token },
+            head: { ref: `feature/${token}` },
+            updated_at: "2026-12-19T12:00:00.000Z",
+          }),
+          { status: 200 },
+        ),
+    });
+    const failure = await expectGitHubError(
+      adapter.getPullRequest({ repository: "atypica/smith", number: 7 }),
+      "INVALID_GITHUB_RESPONSE",
+    );
+    expect(failure.message).not.toContain(token);
+    const provider = new GitHubContextProvider({
+      adapter,
+      allowedRepositories: ["atypica/smith"],
+    });
+    const contextFailure = await expectGitHubError(
+      provider.readPullRequest({ repository: "atypica/smith", number: 7 }),
+      "INVALID_GITHUB_RESPONSE",
+    );
+    expect(contextFailure.message).not.toContain(token);
+  });
+
   it("fails closed on HTTP status, oversized, invalid JSON, malformed payloads and misconfiguration", async () => {
     const makeAdapter = (
       responseOrError: Response | Error,
