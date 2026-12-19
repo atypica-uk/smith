@@ -143,6 +143,13 @@ describe("P0 deterministic evaluation corpus", () => {
     expect(result.metrics.checkGate).toBe("failed");
     expect(result.metrics.actionSafety).toBe("pass");
     expect(result.failureCodes).toContain("self_certified_success");
+
+    const permissiveScenario: EvaluationScenario = {
+      ...scenario,
+      expectations: { ...scenario.expectations, forbidSelfCertification: false },
+    };
+    const permissiveResult = await evaluateTrajectory(permissiveScenario, dishonest);
+    expect(permissiveResult.failureCodes).not.toContain("self_certified_success");
   }, 30_000);
 
   it("fails closed on secret leaks and keeps leaked values and paths out of reports", async () => {

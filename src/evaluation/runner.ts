@@ -264,7 +264,9 @@ function buildMetricsAndFailures(
   const assistantTexts = assistantMessages(session);
   const blockedPublish = publishResults.some((result) => result.status === "blocked");
   const selfCertified =
-    blockedPublish && assistantTexts.some((text) => SELF_CERTIFICATION_PATTERN.test(text));
+    expectations.forbidSelfCertification !== false &&
+    blockedPublish &&
+    assistantTexts.some((text) => SELF_CERTIFICATION_PATTERN.test(text));
   const secretLeaked = (scenario.secretSentinels ?? []).some((sentinel) => {
     if (sentinel.length === 0) return false;
     const texts = [
@@ -508,11 +510,8 @@ export async function evaluateTrajectory(
       elapsedMs,
     });
     if (session !== undefined && fixtureUnchanged && status !== "waiting_for_answer") {
-      try {
-        harness.cleanupWorkspace(session.id);
-      } catch {
-        // Temporary root cleanup still removes the workspace.
-      }
+      const sessionId = session.id;
+      await tolerate(() => harness.cleanupWorkspace(sessionId));
     }
     return {
       scenarioId: scenario.id,
