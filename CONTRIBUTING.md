@@ -451,9 +451,10 @@ decisions are host operations:
   rather than evicting replay keys.
 
 `smith steer <session-id> --message <text> [--script <file> | --live]` queues
-messages for a running session or a `waiting_for_approval` session, and resumes
+messages for a running session or a `waiting_for_approval` session, resumes
 a `waiting_for_answer` or `blocked` session with the same pending-question
-context rules as `respond`. Queued messages are drained only at turn
+context rules as `respond`, and can continue a completed (`done`) session with
+a new turn preserving bounded prior history. Queued messages are drained only at turn
 boundaries in bounded batches (up to 4 entries / bounded message size), recorded
 as `steer` messages; a full queue fails closed with `STEERING_QUEUE_FULL`.
 Steering queued while a running turn ends `blocked` (for example a policy-denied
@@ -466,10 +467,121 @@ with `TURN_LIMIT` and clears the queue rather than leaving it stranded. `approve
 `--live`/`--script` runtime flags: no model call is needed for approval
 decisions without queued steering or steering that only queues for running /
 waiting-for-approval sessions; if a follow-up turn is required (queued steering
-after approval, or steering a waiting-for-answer/blocked session) omitting
-`--live`/`--script` fails closed before mutating session state. P1.2 remains
-dry-run/trusted-fixture only: real GitHub actions, permission scopes and remote
-writes remain P1.3/P1.4 work.
+after approval, or steering a waiting-for-answer/blocked/done session) omitting
+`--live`/`--script` fails closed before mutating session state. The bounded
+replay/event mechanics stay dry-run/trusted-fixture only: real GitHub writes,
+permission scopes and remote actions remain P1.4 work.
+
+
+## GitHub events and read-only context (P1.3)
+
+GitHub-shaped incoming events are normalized through strict bounded schemas
+and routed into durable sessions by `GitHubEventRouter`. Event input is strict
+JSON (fixture or host-received HTTP payload) with bounded delivery id,
+repository `owner/name`, actor, thread (`issue`/`pull_request` number), action,
+title/body/optional comment/review metadata and ISO timestamp:
+
+```json
+{
+  "deliveryId": "delivery-1",
+  "event": "issue_comment",
+  "action": "created",
+  "repository": "atypica/smith",
+  "actor": "alice",
+  "thread": { "kind": "issue", "number": 12 },
+  "commentId": "9001",
+  "body": "Please revise the plan toward a smaller fix.",
+  "createdAt": "2026-12-19T12:00:00.000Z"
+}
+```
+
+Supported raw event names are `issues`, `issue_comment`, `mention`,
+`pull_request_review` and `pull_request_review_comment`; normalization maps
+them to bounded `issue`, `comment`, `mention` or `pull_request_review` events
+with a stable thread key (`owner/repo#issue:12` or
+`owner/repo#pull_request:7`). Malformed, unknown, inconsistent or oversized
+events fail closed with `INVALID_GITHUB_EVENT`.
+
+`GitHubEventRouter` takes a `SessionHarness` and host-owned `GitHubEventPolicy`:
+`allowedRepositories`, `allowedActors`, optional `mentionHandles` (required for
+`mention` events and matched as an exact `@handle` audience with login/word
+boundaries), an optional `authorize(event)` hook and
+`resolveRepository(repository)` mapping a GitHub repo to a trusted local
+checkout path. Allowlists default to empty, so unconfigured policy denies
+everything. `resolveRepository` is required whenever a new session must start
+for an unmapped/failed/stopped thread; it may be omitted only when the host
+guarantees every accepted event already has a valid thread mapping. When
+provided it is called before state mutation and the state directory is checked
+outside the resolved repository. Unauthorized actors, out-of-allowlist
+repositories, non-addressed mentions, hook failures and missing mappings fail
+closed with `EVENT_DENIED` before any model call or session mutation. Delivery
+ids and thread mappings are durable in `<state-dir>/github/state.json` under
+private locks and strict persistence schemas (bounded to 128 deliveries and
+128 thread mappings; no eviction). Identical replay of a completed delivery
+returns the existing session with `duplicate: true` without running the model;
+reusing a delivery id with different content fails with
+`EVENT_DELIVERY_CONFLICT`, concurrent in-progress deliveries fail with
+`EVENT_IN_PROGRESS`, failed deliveries stay failed (`EVENT_FAILED`), full state
+fails with `EVENT_STATE_FULL` and corrupt state fails with
+`EVENT_STATE_CORRUPT`.
+
+Routing follows the same session rather than fixed event pipelines. Event
+messages are framed with the 4,000-character steering limit (the tightest
+delivery bound) and clipped with `[truncated]` so any valid bounded event can
+be started, answered or steered safely:
+
+- a thread with no active mapping starts a new durable session with source
+  `github`, bounded `github.*` metadata and the event text framed as untrusted
+  data;
+- an answer/comment for a `waiting_for_answer` session resumes it through
+  `respond` with pending-question context;
+- an event for a `running` or `waiting_for_approval` session queues bounded
+  steering (drained at the next turn boundary), and one for a `blocked` or
+  `done` session resumes/continues that same session with prior history;
+- a mapping whose session is `failed`/`stopped` is replaced by a fresh session
+  when a new event arrives; separate threads always start separate sessions.
+
+Read-only GitHub context is exposed through host-supplied adapters and the
+normal tool registry/policy path. `GitHubContextProvider` enforces an
+`allowedRepositories` allowlist (default empty/fail closed), validates adapter
+outputs strictly and returns bounded framed `<github_context>` text that
+explicitly treats issue/PR/comment/repo text as untrusted data, neutralizes
+angle-bracket delimiters and clips oversized output with `[truncated]` (12,000
+characters / 512 KiB HTTP response / 32 comments / 10,000-character event text
+/ 32,000-character context body limits; `maxOutputChars` can be lowered to
+512). `createGitHubContextToolProvider(provider)` registers four read-only
+tools for `ToolRegistry`: `github_issue`, `github_pull_request`,
+`github_comments` and `github_repo_ref`. Existing capability policies
+(`allowedTools`/`deniedTools`/`maxOutputBytes`) and audit events still apply.
+
+`GitHubFixtureContextAdapter` loads a strict versioned bounded JSON fixture
+(`issues`, `pullRequests`, `comments`, `refs`) for deterministic offline tests
+and dry runs. `GitHubHttpContextAdapter` is the opt-in live read-only adapter:
+it requires HTTPS, sends host-held credentials only in the request
+`Authorization` header (never prompts, tool input, outputs or errors), bounds
+each response and timeout, supports mocked `fetch` in offline tests and
+redacts the host token from fetched text, identifiers, PR base/head refs,
+commit fields and normalized errors (failing closed if a token appears in a
+hash-like commit SHA or PR ref). It has no write methods. Real-network live reads are never part of `mise run test`/CI; hosts
+that opt in wire a token source and allowlist explicitly:
+
+```ts
+const adapter = new GitHubHttpContextAdapter({
+  token: () => process.env.GITHUB_TOKEN,
+  allowedRepositories: ["atypica/smith"],
+});
+const context = new GitHubContextProvider({
+  adapter,
+  allowedRepositories: ["atypica/smith"],
+});
+const tools = new ToolRegistry([createGitHubContextToolProvider(context)]);
+```
+
+GitHub remote writes, approval-gated reply/branch/PR/split/label actions and
+token scope documentation remain P1.4 work; P1.3 covers read-only context and
+session continuation only. Known deferred gaps (route-state compaction/stale
+in-progress reservations, no authenticated webhook receiver) are tracked in
+[docs/followups.md](docs/followups.md).
 
 ## State, secrets and generated files
 

@@ -804,7 +804,8 @@ export class SessionHarness {
       current.status !== "running" &&
       current.status !== "waiting_for_answer" &&
       current.status !== "waiting_for_approval" &&
-      current.status !== "blocked"
+      current.status !== "blocked" &&
+      current.status !== "done"
     ) {
       throw new SessionError(
         "INVALID_TRANSITION",
@@ -817,7 +818,8 @@ export class SessionHarness {
         session.status !== "running" &&
         session.status !== "waiting_for_answer" &&
         session.status !== "waiting_for_approval" &&
-        session.status !== "blocked"
+        session.status !== "blocked" &&
+        session.status !== "done"
       ) {
         throw new SessionError(
           "INVALID_TRANSITION",
@@ -840,6 +842,7 @@ export class SessionHarness {
     const steered = this.startSteeringTurn(queued, now, pendingQuestion, [
       "waiting_for_answer",
       "blocked",
+      "done",
     ]);
     if (steered === undefined) return queued;
     return await this.runTurnLoop(steered.session, steered.context);

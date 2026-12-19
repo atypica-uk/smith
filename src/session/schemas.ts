@@ -89,8 +89,8 @@ export const SessionStatusSchema = z.enum([
 /** Lifecycle status stored on a persisted session. */
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
-/** Request source values accepted by the local runner skeleton. */
-export const RequestSourceSchema = z.enum(["local", "fixture"]);
+/** Request sources accepted by local, fixture and GitHub event runners. */
+export const RequestSourceSchema = z.enum(["local", "fixture", "github"]);
 /** Source of a free-form request record. */
 export type RequestSource = z.infer<typeof RequestSourceSchema>;
 
