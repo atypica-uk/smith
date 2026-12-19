@@ -1,6 +1,68 @@
+export {
+  CapabilityError,
+  type CapabilityErrorCode,
+} from "./capabilities/errors.js";
+export {
+  type CapabilityAuditEvent,
+  type CapabilityAuditHook,
+  CapabilityPolicySchema,
+  type CapabilityPolicy,
+  CapabilityScope,
+  type CapabilityScopeOptions,
+  DEFAULT_MAX_TOOL_OUTPUT_BYTES,
+  MAX_TOOL_OUTPUT_BYTES,
+  MIN_TOOL_OUTPUT_BYTES,
+  type TurnCapabilities,
+  validateCapabilityPolicy,
+} from "./capabilities/policy.js";
+export {
+  createBuiltinToolRegistry,
+  createRepoToolProvider,
+  DEFAULT_READ_LINES,
+  MAX_EDIT_TEXT_CHARS,
+  MAX_GLOB_ENTRIES,
+  MAX_GREP_FILES,
+  MAX_GREP_FILE_BYTES,
+  MAX_READ_FILE_BYTES,
+  MAX_READ_LINES,
+  MAX_WRITE_CONTENT_CHARS,
+} from "./capabilities/repo-tools.js";
+export {
+  createBuiltinSkillRegistry,
+  MAX_SKILL_CONTENT_CHARS,
+  MAX_SKILL_DESCRIPTION_CHARS,
+  MAX_SKILL_FILE_BYTES,
+  MAX_SKILL_NAME_CHARS,
+  MAX_SKILLS,
+  type SkillCatalogEntry,
+  type SkillDocument,
+  SkillIdSchema,
+  SkillRegistry,
+  type SkillRegistryOptions,
+} from "./capabilities/skills.js";
+export {
+  defineTool,
+  MAX_TOOL_DESCRIPTION_CHARS,
+  MAX_TOOL_INPUT_BYTES,
+  MAX_TOOL_NAME_CHARS,
+  MAX_TOOL_PROVIDERS,
+  MAX_TOOL_RAW_CONTENT_CHARS,
+  MAX_TOOLS,
+  type ToolCatalogEntry,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  type ToolProvider,
+  type ToolResult,
+  ToolNameSchema,
+  ToolRegistry,
+  ToolResultSchema,
+  type ToolScope,
+  ToolScopeSchema,
+} from "./capabilities/tools.js";
 export { type CliContext, type CliIO, runCli } from "./cli/run.js";
 export { SessionError, type SessionErrorCode } from "./session/errors.js";
 export {
+  type SessionCapabilityOptions,
   type SessionHarnessOptions,
   SessionHarness,
   stopSession,
