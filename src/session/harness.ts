@@ -480,6 +480,7 @@ export class SessionHarness {
     if (action === undefined || action.kind !== "host_action" || action.action !== pending.action) {
       throw new SessionError("APPROVAL_CONFLICT", "Approval action request is inconsistent");
     }
+    const workspaceRoot = this.actionWorkspaceRoot(current);
     const authorization = await this.hostActions.authorize({
       sessionId: current.id,
       repository: current.repository,
@@ -487,6 +488,8 @@ export class SessionHarness {
       summary: pending.summary,
       ...(pending.payload === undefined ? {} : { payload: structuredClone(pending.payload) }),
       actor,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...this.actionEnvironmentConfig(),
     });
     if (!authorization.allowed) {
       const result = this.buildHostActionResult({
@@ -639,6 +642,7 @@ export class SessionHarness {
       pending.payload,
       { approvalId: pending.id, actor, decidedAt: now, claimedAt: now, idempotencyKey },
       now,
+      workspaceRoot,
     );
     return await this.resumeQueuedSteering(executed);
   }
@@ -939,6 +943,7 @@ export class SessionHarness {
     action: { action: string; summary: string; payload?: HostActionPayload },
     stored: StoredActionRequest,
     now: string,
+    workspaceRoot?: string,
   ): Promise<SessionRecord> {
     const authorization = await this.hostActions.authorize({
       sessionId: session.id,
@@ -946,6 +951,8 @@ export class SessionHarness {
       action: action.action,
       summary: action.summary,
       ...(action.payload === undefined ? {} : { payload: structuredClone(action.payload) }),
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...this.actionEnvironmentConfig(),
     });
     const latest = this.store.load(session.id);
     if (latest.status === "stopped") return latest;
@@ -1006,7 +1013,14 @@ export class SessionHarness {
         };
       });
     }
-    return await this.executeHostAction(session, stored, action.payload, undefined, now);
+    return await this.executeHostAction(
+      session,
+      stored,
+      action.payload,
+      undefined,
+      now,
+      workspaceRoot,
+    );
   }
 
   private async executeHostAction(
@@ -1023,6 +1037,7 @@ export class SessionHarness {
         }
       | undefined,
     now: string,
+    workspaceRoot?: string,
   ): Promise<SessionRecord> {
     const action = stored.action;
     if (action === undefined) {
@@ -1132,6 +1147,8 @@ export class SessionHarness {
         ...(payload === undefined ? {} : { payload: structuredClone(payload) }),
         idempotencyKey,
         ...(approval === undefined ? {} : { actor: approval.actor }),
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+        ...this.actionEnvironmentConfig(),
       });
       resultStatus = execution.status;
       reason = execution.reason;
@@ -1389,6 +1406,20 @@ export class SessionHarness {
     return finalized;
   }
 
+  private actionWorkspaceRoot(session: SessionRecord): string | undefined {
+    try {
+      return this.resolveSessionWorkspace(session);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private actionEnvironmentConfig(): { environmentConfig?: EnvironmentConfig } {
+    return this.environmentConfig === undefined
+      ? {}
+      : { environmentConfig: structuredClone(this.environmentConfig) };
+  }
+
   private resolveSessionWorkspace(session: SessionRecord): string | undefined {
     if (session.workspacePath !== undefined) {
       try {
@@ -1593,6 +1624,7 @@ export class SessionHarness {
             hostAction,
             hostStored,
             now,
+            workspaceRoot,
           );
           if (afterHost.status === "done" && afterHost.error === undefined) {
             return await this.finalizeOrSteer(afterHost, envelope, now);

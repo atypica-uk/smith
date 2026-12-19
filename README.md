@@ -9,9 +9,11 @@ from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
 **Status:** P0 flexible dry-run vertical slice complete; P1 in progress (live
 local CLI runner, generic host-action approvals/idempotency ledger,
-steering/blocked state, GitHub-shaped event normalization/continuation and
-bounded read-only GitHub context tools added; approval-gated GitHub actions and
-P1 evaluation remain next). The harness includes a real `FoundryAgentRuntime`
+steering/blocked state, GitHub-shaped event normalization/continuation,
+bounded read-only GitHub context tools and approval-gated GitHub host actions
+added; P1 evaluation remains next). See
+[docs/github-integration.md](docs/github-integration.md) for GitHub policy,
+approval, gate and token-scope guidance. The harness includes a real `FoundryAgentRuntime`
 (model policy/budget config, custom Smith tools plus skill loading via Code
 Mode, bounded prompt/history, structured turn envelopes) alongside the
 deterministic scripted runtime double used in offline tests. The CLI supports

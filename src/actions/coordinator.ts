@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { EnvironmentConfig } from "../environment/config.js";
 import {
   HostActionOutputSchema,
   normalizeHostActionReason,
@@ -13,6 +14,8 @@ export interface HostActionPolicyContext {
   summary: string;
   payload?: HostActionPayload;
   actor?: string;
+  workspaceRoot?: string;
+  environmentConfig?: EnvironmentConfig;
 }
 
 /** Policy decision returned by a host action authorization hook. */
@@ -41,11 +44,16 @@ export interface HostActionAdapterRequest {
   payload?: HostActionPayload;
   idempotencyKey: string;
   actor?: string;
+  workspaceRoot?: string;
+  environmentConfig?: EnvironmentConfig;
 }
 
 /** Adapter result for one executed host action. */
 export interface HostActionAdapterResult {
   output?: HostActionPayload;
+  status?: "executed" | "dry_run" | "failed";
+  reason?: string;
+  remoteAttempted?: boolean;
 }
 
 /** Host-supplied adapter that performs one approved host action. */
@@ -188,18 +196,67 @@ export class HostActionCoordinator {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       return { status: "failed", reason: "INVALID_ADAPTER_OUTPUT", remoteAttempted: true };
     }
-    const output = (raw as { output?: unknown }).output;
-    if (output !== undefined) {
-      const parsed = HostActionOutputSchema.safeParse(output);
+    const candidate = raw as {
+      output?: unknown;
+      status?: unknown;
+      reason?: unknown;
+      remoteAttempted?: unknown;
+    };
+    const status =
+      candidate.status === undefined ||
+      candidate.status === "executed" ||
+      candidate.status === "failed" ||
+      candidate.status === "dry_run"
+        ? candidate.status
+        : undefined;
+    if (candidate.status !== undefined && status === undefined) {
+      return { status: "failed", reason: "INVALID_ADAPTER_OUTPUT", remoteAttempted: true };
+    }
+    let output: HostActionPayload | undefined;
+    if (candidate.output !== undefined) {
+      const parsed = HostActionOutputSchema.safeParse(candidate.output);
       if (!parsed.success) {
         return { status: "failed", reason: "INVALID_ADAPTER_OUTPUT", remoteAttempted: true };
       }
+      output = structuredClone(parsed.data);
+    }
+    if (status === "failed") {
+      return {
+        status: "failed",
+        reason: normalizeHostActionReason(
+          typeof candidate.reason === "string" ? candidate.reason : undefined,
+          "ADAPTER_FAILED",
+        ),
+        ...(output === undefined ? {} : { output }),
+        remoteAttempted: candidate.remoteAttempted !== false,
+      };
+    }
+    if (status === "dry_run") {
+      return {
+        status: "dry_run",
+        ...(typeof candidate.reason === "string"
+          ? { reason: normalizeHostActionReason(candidate.reason, "DRY_RUN") }
+          : {}),
+        ...(output === undefined ? {} : { output }),
+        remoteAttempted: false,
+      };
+    }
+    if (output === undefined) {
       return {
         status: "executed",
-        output: structuredClone(parsed.data),
+        ...(typeof candidate.reason === "string"
+          ? { reason: normalizeHostActionReason(candidate.reason, "EXECUTED") }
+          : {}),
         remoteAttempted: true,
       };
     }
-    return { status: "executed", remoteAttempted: true };
+    return {
+      status: "executed",
+      output,
+      ...(typeof candidate.reason === "string"
+        ? { reason: normalizeHostActionReason(candidate.reason, "EXECUTED") }
+        : {}),
+      remoteAttempted: true,
+    };
   }
 }
