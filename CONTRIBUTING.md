@@ -583,6 +583,51 @@ session continuation only. Known deferred gaps (route-state compaction/stale
 in-progress reservations, no authenticated webhook receiver) are tracked in
 [docs/followups.md](docs/followups.md).
 
+## GitHub host actions (P1.4)
+
+`createGitHubHostActions(options)` builds an approval-gated host-action
+coordinator for the validated GitHub write catalog: `github.comment`,
+`github.create_draft_pr`, `github.update_pr`, `github.create_split_issues`,
+`github.update_labels` and `github.update_status`. Payloads are strict bounded
+JSON (8 KiB global; per-field body/title/label/item/branch/commit limits);
+unknown actions, malformed payloads, out-of-allowlist repositories and
+disallowed actions/actors fail closed before any adapter call. `allowedActors`
+is case-insensitive; if omitted, an optional `authorize(context)` hook must
+allow the approving actor (it is called with `actor: undefined` when the agent
+requests an action and with the deciding actor at approval time). The default
+`dryRun` is `true`, so approved actions record `dry_run` results without
+calling the write adapter; set `dryRun: false` only for explicit fixture or
+opt-in live writes. Replays use the existing P1.2 approval/ledger semantics
+(idempotent for the same decision/actor; cap 32 entries; failed entries are not
+auto-retried).
+
+Code-changing actions (`github.create_draft_pr` and `github.update_pr` with
+`pushChanges: true`) run the host-owned code gate before the write adapter:
+a configured environment with non-setup check groups on the session's bounded
+disposable workspace (the harness environment config is forwarded to the
+coordinator; an explicit option can override it), passing checks, non-truncated
+workspace status/diff capture with at least one change, protected-path checks
+(default `.github/**`, env/key/secret paths plus host `protectedPaths` and
+`isProtectedPath`) and secret-diff scanning (built-in token/private-key patterns
+plus optional `secretScanner`). Blocked gates record bounded evidence
+(check names/exit codes, changed-file count, dirty/truncated flags and diff
+SHA-256 only) as failed/dry-run results and block the session with no write
+adapter call. Metadata-only PR updates, comments, split issues, labels and
+status actions do not run the code gate.
+
+`GitHubFixtureActionAdapter` records validated/gated adapter inputs and returns
+deterministic outputs (with an optional failure handler). The opt-in
+`GitHubHttpActionAdapter` uses HTTPS and a host-held token only in the
+`Authorization` header, bounds responses/timeouts, maps rate-limit/permission/
+not-found/rejected/malformed responses to safe failure codes, redacts echoed
+tokens from outputs/errors/PR refs/commit SHAs, and uploads bounded workspace
+changes (max 100 files, 256 KiB per file, 1 MiB total) through the GitHub Git
+Data API for branch + draft PR creation or PR code pushes. There is no merge
+or auto-approval path. Full action payloads, validations, scopes and deferred
+multi-call atomicity notes are in
+[docs/github-integration.md](docs/github-integration.md); deferred items are
+tracked as FUP-7/FUP-11 in [docs/followups.md](docs/followups.md).
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:

@@ -1,6 +1,8 @@
 /** Error codes raised by Smith's GitHub event and read-only context boundaries. */
 export type GitHubErrorCode =
   | "INVALID_GITHUB_EVENT"
+  | "INVALID_GITHUB_ACTION"
+  | "INVALID_GITHUB_PAYLOAD"
   | "INVALID_GITHUB_POLICY"
   | "INVALID_GITHUB_CONFIG"
   | "EVENT_DENIED"
