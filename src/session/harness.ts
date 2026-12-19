@@ -1184,11 +1184,14 @@ export class SessionHarness {
         actionLedger = existing.actionLedger.map((entry, index) =>
           index === entryIndex
             ? {
-                ...entry,
+                idempotencyKey: entry.idempotencyKey,
+                turn: entry.turn,
+                action: entry.action,
                 status: ledgerStatus,
                 ...(finalReason === undefined ? {} : { reason: finalReason }),
                 ...(finalOutput === undefined ? {} : { output: structuredClone(finalOutput) }),
                 dryRun: finalDryRun,
+                createdAt: entry.createdAt,
               }
             : entry,
         );

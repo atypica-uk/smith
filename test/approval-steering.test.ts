@@ -978,6 +978,7 @@ describe("approval and steering harness flow", () => {
       status: "executed",
       output: { late: true },
     });
+    expect(lateCompleted.actionLedger[0]?.reason).toBeUndefined();
     expect(adapterCalls).toBe(1);
 
     const secondAdapterGate = deferred<HostActionAdapterResult>();
@@ -1014,6 +1015,10 @@ describe("approval and steering harness flow", () => {
     nowMs += HOST_ACTION_CLAIM_TIMEOUT_MS + 1_000;
     const stopped = secondHarness.stop(secondWaiting.id);
     expect(stopped.status).toBe("stopped");
+    expect(stopped.actionLedger[0]).toMatchObject({
+      status: "failed",
+      reason: "ACTION_IN_FLIGHT",
+    });
     secondAdapterGate.resolve({ output: { late: true } });
     const finalStopped = await secondApprove;
     expect(finalStopped.status).toBe("stopped");
@@ -1022,6 +1027,7 @@ describe("approval and steering harness flow", () => {
       status: "executed",
       output: { late: true },
     });
+    expect(finalStopped.actionLedger[0]?.reason).toBeUndefined();
     expect(adapterCalls).toBe(2);
   });
 
