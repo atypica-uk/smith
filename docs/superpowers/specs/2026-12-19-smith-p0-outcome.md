@@ -16,7 +16,7 @@ dated history ([P0 design](2026-12-18-smith-poc-design.md),
 | P0.2 durable sessions | [#12](https://github.com/atypica-uk/smith/issues/12) | Strict host contracts, atomic bounded session store, narrow runtime seam, scripted double, question wait/resume and lifecycle CLI. |
 | P0.3 skills/tools | [#13](https://github.com/atypica-uk/smith/issues/13) | Built-in/custom markdown skill registry, JSON-Schema tool/provider registry, workspace-confined repo tools, capability policy, output bounds and audit hooks. |
 | P0.4 environment/actions | [#14](https://github.com/atypica-uk/smith/issues/14) | Host-supplied environment config, bounded argv execution, disposable workspace copies (no source `.git`), checks, diff/status capture, dry-run publish/split results, bounded repair feedback, explicit workspace cleanup. |
-| P0.5 Foundry integration | [#15](https://github.com/atypica-uk/smith/issues/15) | `FoundryAgentRuntime` model/budget config, per-turn Foundry config/custom tools/skills via Code Mode with a deny-by-default allowlist (`execute`, `smith_<name>`, `skill_read`) and fail-closed isolated guard, bounded/neutralized prompts, structured turn envelopes, scripted Foundry double, actual embedded-host tool-policy regression test and opt-in live smoke. |
+| P0.5 Foundry integration | [#15](https://github.com/atypica-uk/smith/issues/15) | `FoundryAgentRuntime` model/budget config, per-turn Foundry config/custom tools/skills via Code Mode with a deny-by-default allowlist (`execute`, `smith_<name>`, `skill_read`) and fail-closed non-embedded runtime guard, bounded/neutralized prompts, structured turn envelopes, scripted Foundry double, actual embedded-host tool-policy regression test and opt-in live smoke. |
 | P0.6 evaluation seed | [#16](https://github.com/atypica-uk/smith/issues/16) | Open; seed scenario corpus/metrics/baseline follow this outcome. |
 
 ## Fixture and scenario layout
@@ -70,8 +70,9 @@ APM writes occur.
   `RunResult`s map to safe adapter errors (preserving safe Foundry codes) and
   sessions cannot stick `running` on workspace/action failures. Explicit
   `modelPolicy` values are validated and conflict-checked against
-  provider/model options; isolated runtime mode fails closed before boot until
-  Smith tools are brokered. Prompt blocks neutralize delimiter angle brackets.
+  provider/model options (including ambient `process.env` when `env` is
+  omitted); non-embedded runtime modes (`client`/`isolated`) fail closed before
+  boot. Prompt blocks neutralize delimiter angle brackets.
 - Embedded Foundry mode remains a trusted-fixture boundary, not a sandbox; its
   per-turn agent permissions allow only `execute`, the policy-filtered
   `smith_<name>` aliases and `skill_read`, preventing OpenCode built-in/Code

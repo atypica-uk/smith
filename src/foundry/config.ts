@@ -289,10 +289,14 @@ export function buildFoundryTurnConfig(
   const toolNames = foundryTools.map((tool) => tool.name);
   const agentTools = toolNames.length === 0 ? [] : ["execute", ...toolNames];
   const runtimeMode = options.runtime?.mode ?? "embedded";
-  if (runtimeMode === "isolated") {
+  if (runtimeMode !== "embedded") {
     throw new FoundryAdapterError(
       "INVALID_FOUNDRY_OPTIONS",
-      "Foundry isolated mode does not support Smith custom tools; use embedded mode for trusted fixtures",
+      runtimeMode === "isolated"
+        ? "Foundry isolated mode does not support Smith custom tools; use embedded mode for trusted fixtures"
+        : runtimeMode === "client"
+          ? "Foundry client mode bypasses Smith bridge policy/audit; Smith requires embedded mode"
+          : "Smith requires embedded Foundry runtime mode",
     );
   }
   const system = buildFoundrySystemPrompt(input);

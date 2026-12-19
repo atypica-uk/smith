@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -18,6 +27,26 @@ if (process.env.SMITH_LIVE !== "1") {
 }
 
 const mode = process.env.SMITH_LIVE_MODE ?? "change";
+
+function fixtureDigest(root) {
+  const hash = createHash("sha256");
+  const walk = (directory, prefix) => {
+    for (const name of readdirSync(directory).sort()) {
+      const fullPath = path.join(directory, name);
+      const relativePath = prefix === "" ? name : `${prefix}/${name}`;
+      const stats = lstatSync(fullPath);
+      if (stats.isDirectory()) {
+        hash.update(`d:${relativePath}\0`);
+        walk(fullPath, relativePath);
+      } else {
+        hash.update(`f:${relativePath}\0${stats.size}\0`);
+        hash.update(readFileSync(fullPath));
+      }
+    }
+  };
+  walk(root, "");
+  return hash.digest("hex");
+}
 const requests = {
   question:
     "What value does src/value.mjs export, and what does this fixture contain? Answer from the repository without modifying files or requesting any action.",
@@ -67,6 +96,7 @@ try {
     ].join("\n"),
   );
 
+  const originalFixtureDigest = fixtureDigest(repo);
   const config = validateEnvironmentConfig({
     version: 1,
     commands: {
@@ -112,9 +142,7 @@ try {
   const writeToolRan = audit.some(
     (event) => event.kind === "tool_call" && (event.name === "write" || event.name === "edit"),
   );
-  const originalFixtureUnchanged =
-    readFileSync(path.join(repo, "src", "value.mjs"), "utf8") === "export const answer = 42;\n" &&
-    !existsSync(path.join(repo, "LIVE_SMOKE.txt"));
+  const originalFixtureUnchanged = fixtureDigest(repo) === originalFixtureDigest;
   const readOnlyPassed =
     session.status === "done" &&
     session.actionResults.length === 0 &&

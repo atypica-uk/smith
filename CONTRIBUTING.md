@@ -261,9 +261,10 @@ Per-turn capability mapping (`buildFoundryCapabilitySet`) intersects the
 policy-filtered tool names with Foundry's known tools and sets
 `allowShell: false`; it is retained as preparation for future isolated/brokered
 tool support. P0.5 runs embedded mode only and fails closed with
-`INVALID_FOUNDRY_OPTIONS` when `runtime.mode` is `isolated` (before booting an
-engine), because Foundry isolated mode rejects custom config tools and Smith's
-tools are not brokered plugins yet. Embedded turns enforce the per-turn scope
+`INVALID_FOUNDRY_OPTIONS` for any non-embedded runtime mode (before booting an
+engine): `isolated` rejects custom config tools until Smith's tools are
+brokered plugins, and `client` would use a remote host's agent/tools without
+Smith's bridge policy/audit ownership. Embedded turns enforce the per-turn scope
 through Foundry's deny-by-default agent permissions, the prefixed Smith Code
 Mode catalog and Smith `CapabilityScope`. Moving Smith tools to brokered
 plugins and enabling isolated execution for untrusted repositories remains

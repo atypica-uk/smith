@@ -197,6 +197,25 @@ describe("FoundryAgentRuntime adapter", () => {
     expect(booted).toBe(0);
   });
 
+  it("fails closed in client runtime mode because it bypasses Smith bridge policy", async () => {
+    let booted = 0;
+    const engineFactory: FoundryEngineFactory = async () => {
+      booted += 1;
+      return fakeEngine();
+    };
+    const adapter = new FoundryAgentRuntime({
+      env: {},
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1" },
+      engineFactory,
+    });
+    const error = await expectAsyncAdapterError(
+      adapter.runTurn(turnInput(), capabilities),
+      "INVALID_FOUNDRY_OPTIONS",
+    );
+    expect(error.message).toContain("client mode");
+    expect(booted).toBe(0);
+  });
+
   it("fails closed with explicit adapter errors on invalid options and engine failures", async () => {
     await expectAsyncAdapterError(
       new FoundryAgentRuntime({ engineFactory: async () => fakeEngine() }).runTurn(turnInput()),
@@ -243,6 +262,17 @@ describe("FoundryAgentRuntime adapter", () => {
     expect(new FoundryAgentRuntime({ env: {}, modelPolicy: explicitPolicy }).modelPolicy).toEqual(
       explicitPolicy,
     );
+    const previousProvider = process.env.SMITH_MODEL_PROVIDER;
+    process.env.SMITH_MODEL_PROVIDER = "openrouter";
+    try {
+      expectAdapterError(
+        () => new FoundryAgentRuntime({ modelPolicy: explicitPolicy }),
+        "INVALID_MODEL_CONFIG",
+      );
+    } finally {
+      if (previousProvider === undefined) delete process.env.SMITH_MODEL_PROVIDER;
+      else process.env.SMITH_MODEL_PROVIDER = previousProvider;
+    }
     expectAdapterError(
       () => new FoundryAgentRuntime({ env: {}, outputRepairs: 6 }),
       "INVALID_FOUNDRY_OPTIONS",

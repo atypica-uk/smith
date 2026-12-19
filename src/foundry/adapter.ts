@@ -71,11 +71,12 @@ export class FoundryAgentRuntime implements AgentRuntime {
       });
       this.modelPolicy = resolved.modelPolicy;
     } else {
+      const modelEnv = options.env ?? process.env;
       if (
         options.providerID !== undefined ||
         options.modelID !== undefined ||
-        options.env?.SMITH_MODEL_PROVIDER !== undefined ||
-        options.env?.SMITH_MODEL_ID !== undefined
+        modelEnv.SMITH_MODEL_PROVIDER !== undefined ||
+        modelEnv.SMITH_MODEL_ID !== undefined
       ) {
         throw new FoundryAdapterError(
           "INVALID_MODEL_CONFIG",

@@ -230,6 +230,15 @@ describe("Foundry turn config builder", () => {
         }),
       "INVALID_FOUNDRY_OPTIONS",
     );
+    expectAdapterError(
+      () =>
+        buildFoundryTurnConfig(input, capabilities, {
+          modelPolicy: model.modelPolicy,
+          budget,
+          runtime: { mode: "client" } as never,
+        }),
+      "INVALID_FOUNDRY_OPTIONS",
+    );
     expect(buildFoundryCapabilitySet(input)).toEqual({
       tools: ["edit", "glob", "grep", "read", "write"],
       allowShell: false,
