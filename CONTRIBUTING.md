@@ -140,6 +140,63 @@ grep regexes have no time bound. Those residuals are tracked in
 [docs/followups.md](docs/followups.md); untrusted-repository isolation belongs
 to Foundry/issue #9.
 
+## Repository environment, checks and dry-run actions (P0.4)
+
+Environment configs are versioned JSON supplied explicitly by the host (for
+example via `loadEnvironmentConfig(path)`); config files are never auto-loaded
+from a target repository or PR. Commands are named argv groups with bounded
+timeout/output defaults and no shell:
+
+```json
+{
+  "version": 1,
+  "commands": {
+    "setup": [{ "command": "node", "args": ["scripts/setup.mjs"] }],
+    "test": [{ "command": "node", "args": ["check.mjs"], "timeoutMs": 10000 }],
+    "lint": [{ "command": "node", "args": ["lint.mjs"], "maxOutputBytes": 8192 }]
+  }
+}
+```
+
+Each command spec accepts `command` (no shell), optional `args` (up to 64),
+workspace-relative `cwd` (no absolute or `..` paths), `timeoutMs` 100-300000
+(default 30000) and `maxOutputBytes` 256-65536 per stream (default 16384).
+Configs allow 1-8 named groups and at most 16 command specs total; `setup`
+commands run during workspace preparation, while all other named groups are
+check commands run in sorted name order when `publish_change` is requested.
+Commands receive only a minimal `PATH` environment (no host secrets or shell
+expansion) and timeouts kill the process group.
+
+Pass `environment: { config, workspaceParentDir? }` to `SessionHarness`. At
+session start the harness copies the trusted local fixture checkout (excluding
+`.git` metadata) into a private temporary workspace outside the repo and state
+directory, runs configured setup commands, and creates a fresh baseline Git
+commit. The original fixture stays untouched; `workspacePath` is stored in the
+session record for resume, and cleanup is explicit for terminal sessions via
+`harness.cleanupWorkspace(sessionId)` or `disposeWorkspace(path)` (active
+sessions reject cleanup). Embedded P0 mode is not a sandbox for untrusted
+repositories; isolated execution/capture remains the later Foundry #9 boundary.
+
+Envelope `actionRequests` are processed as host-owned dry-run actions:
+
+- `publish_change` runs configured checks (when configured), captures bounded
+  diff/status/changed-files evidence, and records a persisted `ready` or
+  `blocked` result with attempt count and bounded check outputs. Missing
+  environment/checks/workspace or capture failures finalize `blocked`. A failed
+  check feeds bounded feedback (at most 8000 chars) into an automatic
+  `repair_feedback` turn; `maxRepairAttempts` defaults to 1 (0-5) and turn limits
+  also apply. After exhausted attempts the action finalizes `blocked`; models
+  never self-certify checks. Each repair turn still records its own
+  `publish_change` action request for audit, while the final logical action
+  result references the original request and records the total attempt count.
+- `propose_split` records a structured dry-run proposal (summary plus up to 16
+  bounded title/details items) without running code gates.
+- Unknown, malformed, oversized or duplicate `publish_change` requests fail
+  closed; at most one `publish_change` is accepted per turn. No remote write or
+  network action path exists in P0. The P0.4 CLI remains a scripted-envelope
+  runner without environment/workspace flags; P0.5 wires the live runner and
+  multi-shape acceptance.
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:

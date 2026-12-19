@@ -13,6 +13,7 @@ export interface SessionTurnInput {
   history: SessionMessage[];
   pendingQuestion?: string;
   userMessage: string;
+  repairFeedback?: string;
   skills: readonly SkillCatalogEntry[];
   tools: readonly ToolCatalogEntry[];
 }

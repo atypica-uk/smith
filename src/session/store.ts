@@ -136,8 +136,11 @@ export class SessionStore {
     this.idFactory = options.idFactory ?? (() => `ses_${randomUUID()}`);
   }
 
-  /** Creates a new running session from a validated free-form request and max-turn limit. */
-  create(request: RequestRecord, options: { maxTurns?: number } = {}): SessionRecord {
+  /** Creates a new running session from a validated free-form request and options. */
+  create(
+    request: RequestRecord,
+    options: { maxTurns?: number; workspacePath?: string } = {},
+  ): SessionRecord {
     const parsedRequest = RequestRecordSchema.safeParse(request);
     if (!parsedRequest.success) {
       throw new SessionError(
@@ -152,6 +155,12 @@ export class SessionStore {
         "INVALID_OPTIONS",
         `maxTurns must be an integer between 1 and ${MAX_TURNS_LIMIT}`,
       );
+    }
+    if (
+      options.workspacePath !== undefined &&
+      (typeof options.workspacePath !== "string" || options.workspacePath.trim() === "")
+    ) {
+      throw new SessionError("INVALID_OPTIONS", "workspacePath must be a non-empty path");
     }
     const id = this.idFactory();
     if (!SessionIdSchema.safeParse(id).success) {
@@ -169,6 +178,7 @@ export class SessionStore {
       ...(parsedRequest.data.metadata === undefined
         ? {}
         : { metadata: parsedRequest.data.metadata }),
+      ...(options.workspacePath === undefined ? {} : { workspacePath: options.workspacePath }),
       turnCount: 1,
       maxTurns,
       messages: [
@@ -182,6 +192,7 @@ export class SessionStore {
         },
       ],
       actionRequests: [],
+      actionResults: [],
       historyTruncated: false,
       createdAt: now,
       updatedAt: now,
