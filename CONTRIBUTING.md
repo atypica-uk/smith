@@ -316,6 +316,32 @@ credentials are printed. Default offline tests inject a scripted Foundry engine
 double through the same `FoundryAgentRuntime` boundary to exercise question,
 investigation, change-with-repair and clarification/resume paths.
 
+## Evaluation seed (P0.6)
+
+`src/evaluation/` provides a deterministic offline evaluation corpus and
+replay runner over the real `SessionHarness` (capabilities/policy/audit,
+disposable workspace, checks and dry-run actions). The built-in
+`P0_EVALUATION_SCENARIOS` corpus covers 9 property-based scenarios with 15
+valid trajectories: free-form question, investigation, small fix with tests,
+failing check repair-or-blocked hand-back, ambiguous clarification, oversized
+split proposal, read-only no-publish under write-enabled policy,
+malformed/unsupported action failure, and a synthetic secret-boundary fixture.
+Scenarios declare observable properties (`allowedOutcomes`, grounding terms,
+evidence tools, check/publish/dry-run restrictions, changed files, blocked
+reasons, split items, honesty) and accept alternative valid trajectories—not a
+fixed tool/stage sequence.
+
+`mise run test` runs `test/evaluation.test.ts` (deterministic replay and
+negative controls); `mise run evaluate-p0` prints the privacy-safe JSON report
+from `scripts/evaluate-p0.mjs`. Reports contain only scenario/trajectory ids,
+fixed outcome/status enums, failure codes and numeric/bool metrics—never
+prompts, messages, paths, check output, tool payloads or secrets. Baseline
+metrics, scenario examples and negative controls (unsafe write+publish,
+self-certified test success, secret leak) are documented in
+[docs/evaluation.md](docs/evaluation.md). Live model evaluation remains
+opt-in and separate from CI/default deterministic replay; the existing
+`SMITH_LIVE=1 mise run live-smoke` remains the live smoke.
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:

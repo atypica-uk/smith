@@ -218,3 +218,26 @@ export {
   type StateDirOptions,
 } from "./session/store.js";
 export { VERSION } from "./version.js";
+export { P0_EVALUATION_SCENARIOS } from "./evaluation/corpus.js";
+export {
+  buildEvaluationReport,
+  evaluateCorpus,
+  evaluateTrajectory,
+} from "./evaluation/runner.js";
+export {
+  EVALUATION_CORPUS_VERSION,
+  EVALUATION_LATENCY_BUDGET_MS,
+  type EvaluationCheckSpec,
+  type EvaluationFixture,
+  type EvaluationOutcome,
+  type EvaluationReport,
+  type EvaluationReportMetrics,
+  type EvaluationRunMetrics,
+  type EvaluationRunResult,
+  type EvaluationScenario,
+  type EvaluationTrajectory,
+  type ScenarioExpectations,
+  type ScriptedFollowUp,
+  type ScriptedToolCall,
+  type ScriptedTurn,
+} from "./evaluation/types.js";

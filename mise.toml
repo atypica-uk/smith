@@ -32,3 +32,7 @@ run = "pnpm run check"
 [tasks.live-smoke]
 run = "pnpm exec tsup && node --env-file-if-exists=.env scripts/live-smoke.mjs"
 description = "Opt-in live model smoke (set SMITH_LIVE=1; local Ollama by default)"
+
+[tasks.evaluate-p0]
+run = "pnpm exec tsup >/dev/null && node scripts/evaluate-p0.mjs"
+description = "Run deterministic P0 evaluation corpus (privacy-safe JSON baseline)"
