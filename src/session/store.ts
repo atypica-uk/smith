@@ -312,20 +312,13 @@ export class SessionStore {
       return false;
     }
     let pid: number | undefined;
-    let createdAt: number | undefined;
     try {
-      const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+      const parsed = JSON.parse(raw) as { pid?: unknown };
       if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
         pid = parsed.pid;
       }
-      if (typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt)) {
-        createdAt = parsed.createdAt;
-      }
     } catch {
       pid = undefined;
-    }
-    if (createdAt !== undefined && Date.now() - createdAt > SESSION_LOCK_STALE_MS) {
-      return true;
     }
     if (pid !== undefined) {
       if (pid === process.pid) return false;
@@ -339,12 +332,75 @@ export class SessionStore {
     return Date.now() - stats.mtimeMs > SESSION_LOCK_STALE_MS;
   }
 
+  private tryRecoverStaleLock(lockPath: string): boolean {
+    const recoverPath = `${lockPath}.recover`;
+    let recoverFd: number | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        recoverFd = openSync(recoverPath, "wx", 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        }
+        if (attempt === 0 && this.isStaleLock(recoverPath)) {
+          try {
+            unlinkSync(recoverPath);
+          } catch {
+            throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+          }
+          continue;
+        }
+        return false;
+      }
+    }
+    if (recoverFd === undefined) return false;
+    const lockedRecoverFd = recoverFd;
+    try {
+      writeFileSync(lockedRecoverFd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    } catch {
+      try {
+        closeSync(lockedRecoverFd);
+      } catch {
+        unlinkSync(recoverPath);
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+      }
+      try {
+        unlinkSync(recoverPath);
+      } catch {
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+      }
+      throw new SessionError("WRITE_FAILED", "Unable to write session record");
+    }
+    try {
+      if (!existsSync(lockPath)) return true;
+      if (!this.isStaleLock(lockPath)) return false;
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        return false;
+      }
+      return true;
+    } finally {
+      try {
+        closeSync(lockedRecoverFd);
+      } catch {
+        lockedRecoverFd;
+      }
+      try {
+        unlinkSync(recoverPath);
+      } catch {
+        lockedRecoverFd;
+      }
+    }
+  }
+
   private lockSession(id: string): () => void {
     this.assertSessionId(id);
     this.ensureSessionsDir();
     const lockPath = path.join(this.sessionsDir, `.${id}.lock`);
     let fd: number | undefined;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         fd = openSync(lockPath, "wx", 0o600);
         break;
@@ -352,12 +408,7 @@ export class SessionStore {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
           throw new SessionError("WRITE_FAILED", "Unable to write session record");
         }
-        if (attempt === 0 && this.isStaleLock(lockPath)) {
-          try {
-            unlinkSync(lockPath);
-          } catch {
-            throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
-          }
+        if (attempt < 2 && this.tryRecoverStaleLock(lockPath)) {
           continue;
         }
         throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
@@ -373,12 +424,12 @@ export class SessionStore {
       try {
         closeSync(lockedFd);
       } catch {
-        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        fd = undefined;
       }
       try {
         unlinkSync(lockPath);
       } catch {
-        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        fd = undefined;
       }
       throw new SessionError("WRITE_FAILED", "Unable to write session record");
     }

@@ -388,9 +388,10 @@ opt-in and separate from CI/default deterministic replay; the existing
 update), a bounded `steeringQueue` (max 8 entries, 4,000 chars each), an optional
 `pendingApproval`, and an append-only `actionLedger` (max 32 entries). Writes
 take a private per-session lock and `updateIfRevision` rejects stale revisions
-with `STATE_CONFLICT`; a live lock file from another writer fails closed with
-`STATE_CONFLICT` while a stale lock (dead pid, malformed aged lock or claim
-older than 30 s) is recovered. Concurrent `steer` calls while a turn is running
+with `STATE_CONFLICT`; a live lock file fails closed with `STATE_CONFLICT` while
+a stale lock (dead pid or malformed aged lock) is recovered under a separate
+recovery lock so two processes cannot both reclaim it. Concurrent `steer` calls
+while a turn is running
 are queued atomically, drained with CAS-protected turn-boundary commits and
 never overwrite the active turn's updates. Session
 statuses now include `waiting_for_approval` (requires `pendingApproval`) and
@@ -432,12 +433,22 @@ decisions are host operations:
   denied result without execution;
 - identical replay of the same `approvalID`/decision/actor is idempotent and
   returns the existing session/result; conflicting decisions, stale/unknown
-  ids, mismatched actions or actors fail closed with `APPROVAL_CONFLICT`;
+  ids, mismatched actions or actors fail closed with `APPROVAL_CONFLICT`.
+  Approval replay lookup uses the bounded action-result history, so once an old
+  decision is evicted from that history a replay fails closed as
+  `APPROVAL_CONFLICT` rather than re-executing;
 - idempotency keys are SHA-256 over repository/session/action/canonical payload.
   A repeated approved action with the same key replays the ledger result without
-  calling the adapter again; failed/dry-run entries are recorded too. The
-  ledger is bounded at 32 entries and refuses new host actions fail-closed with
-  `ACTION_LEDGER_FULL` rather than evicting replay keys.
+  calling the adapter again; failed/dry-run entries and their original `dryRun`
+  flag are recorded too. An approved action appends an `in_flight` ledger entry
+  and a persisted claim before adapter execution; concurrent approve/deny
+  fail closed with `APPROVAL_CONFLICT` and `stop` fails closed with
+  `STATE_CONFLICT` while the claim is fresh. A claim older than 30 s is
+  recovered fail-closed (`APPROVAL_CLAIM_EXPIRED`, blocked session, no
+  re-execution) by approve/deny, or cleared by stop, with ledger evidence
+  finalized when any late adapter completion arrives. The ledger is bounded at
+  32 entries and refuses new host actions fail-closed with `ACTION_LEDGER_FULL`
+  rather than evicting replay keys.
 
 `smith steer <session-id> --message <text> [--script <file> | --live]` queues
 messages for a running session or a `waiting_for_approval` session, and resumes

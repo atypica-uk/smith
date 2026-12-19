@@ -244,6 +244,7 @@ export {
   type HostActionPayload,
   type HostActionRequest,
   HostActorSchema,
+  HOST_ACTION_CLAIM_TIMEOUT_MS,
   MAX_ACTION_LEDGER_ENTRIES,
   MAX_HOST_ACTION_OUTPUT_BYTES,
   MAX_HOST_ACTION_PAYLOAD_BYTES,

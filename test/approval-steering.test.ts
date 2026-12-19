@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   type AgentRuntime,
   type CliContext,
   type HostActionAdapterResult,
+  HOST_ACTION_CLAIM_TIMEOUT_MS,
   HostActionCoordinator,
   HostActionRequestSchema,
   hostActionIdempotencyKey,
@@ -136,6 +137,26 @@ describe("session revision and extended state schema", () => {
     );
     expect(store.load(created.id)).toEqual(created);
     writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() - 60_000 }));
+    expectSessionErrorSync(
+      () =>
+        store.update(created.id, (current) => ({
+          ...current,
+          status: "done",
+        })),
+      "STATE_CONFLICT",
+    );
+    writeFileSync(lockPath, JSON.stringify({ pid: 2_000_000_000, createdAt: Date.now() }));
+    const recoverPath = `${lockPath}.recover`;
+    writeFileSync(recoverPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    expectSessionErrorSync(
+      () =>
+        store.update(created.id, (current) => ({
+          ...current,
+          status: "done",
+        })),
+      "STATE_CONFLICT",
+    );
+    unlinkSync(recoverPath);
     const updated = store.update(created.id, (current) => ({
       ...current,
       status: "done",
@@ -823,6 +844,183 @@ describe("approval and steering harness flow", () => {
     expect(runtime.calls[1]?.userMessage).toBe("After approval, mention the result.");
   });
 
+  it("does not let a concurrent denied approval overwrite an in-flight claim", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    type AuthDecision = { allowed: boolean; approvalRequired: boolean; reason?: string };
+    const aliceGate = deferred<AuthDecision>();
+    const bobGate = deferred<AuthDecision>();
+    let adapterCalls = 0;
+    let markAdapterStarted: (() => void) | undefined;
+    const adapterStarted = new Promise<void>((resolve) => {
+      markAdapterStarted = resolve;
+    });
+    const adapterGate = deferred<HostActionAdapterResult>();
+    const coordinator = new HostActionCoordinator({
+      policy: {
+        authorize: (context) => {
+          if (context.actor === undefined) {
+            return { allowed: true, approvalRequired: true };
+          }
+          return context.actor === "alice" ? aliceGate.promise : bobGate.promise;
+        },
+      },
+      adapter: {
+        execute() {
+          adapterCalls += 1;
+          markAdapterStarted?.();
+          return adapterGate.promise;
+        },
+      },
+      dryRun: false,
+    });
+    const harness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope()]),
+      hostActions: coordinator,
+    });
+    const waiting = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host.",
+    });
+    const aliceApprove = harness.approve(waiting.id, "apr_1_0", { actor: "alice" });
+    const bobApprove = harness.approve(waiting.id, "apr_1_0", { actor: "bob" });
+    aliceGate.resolve({ allowed: true, approvalRequired: true });
+    await adapterStarted;
+    expect(store.load(waiting.id).pendingApproval?.claim?.actor).toBe("alice");
+    bobGate.resolve({ allowed: false, approvalRequired: false, reason: "BOB_DENIED" });
+    await expectSessionError(bobApprove, "APPROVAL_CONFLICT");
+    expect(store.load(waiting.id).pendingApproval?.claim?.actor).toBe("alice");
+    expect(store.load(waiting.id).status).toBe("waiting_for_approval");
+    adapterGate.resolve({ output: { ok: true } });
+    const approved = await aliceApprove;
+    expect(approved.status).toBe("done");
+    expect(approved.actionResults[0]).toMatchObject({
+      kind: "host_action",
+      status: "executed",
+      approvalDecision: "approved",
+      decidedBy: "alice",
+    });
+    expect(approved.actionLedger).toEqual([
+      expect.objectContaining({ status: "executed", output: { ok: true } }),
+    ]);
+    expect(adapterCalls).toBe(1);
+  });
+
+  it("recovers expired approval claims fail-closed and still allows stopping stale claims", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    let nowMs = Date.parse("2026-12-19T12:00:00.000Z");
+    const clock = () => new Date(nowMs);
+    let adapterCalls = 0;
+    const firstAdapterGate = deferred<HostActionAdapterResult>();
+    let markFirstStarted: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+    const coordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.write"], approvalRequired: true },
+      adapter: {
+        execute() {
+          adapterCalls += 1;
+          markFirstStarted?.();
+          return firstAdapterGate.promise;
+        },
+      },
+      dryRun: false,
+    });
+    const harness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope(), hostActionEnvelope()]),
+      hostActions: coordinator,
+      clock,
+    });
+    const waiting = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host.",
+    });
+    const approving = harness.approve(waiting.id, "apr_1_0", { actor: "alice" });
+    await firstStarted;
+    nowMs += HOST_ACTION_CLAIM_TIMEOUT_MS + 1_000;
+    const recovered = await harness.deny(waiting.id, "apr_1_0", { actor: "bob" });
+    expect(recovered.status).toBe("blocked");
+    expect(recovered.error).toEqual({
+      code: "APPROVAL_CLAIM_EXPIRED",
+      message: "Approval action claim expired",
+    });
+    expect(recovered.pendingApproval).toBeUndefined();
+    expect(recovered.actionResults).toEqual([
+      expect.objectContaining({
+        kind: "host_action",
+        status: "failed",
+        reason: "APPROVAL_CLAIM_EXPIRED",
+        approvalDecision: "denied",
+        decidedBy: "bob",
+      }),
+    ]);
+    expect(recovered.actionLedger[0]).toMatchObject({
+      status: "failed",
+      reason: "APPROVAL_CLAIM_EXPIRED",
+    });
+    expect(await harness.deny(waiting.id, "apr_1_0", { actor: "bob" })).toEqual(recovered);
+    firstAdapterGate.resolve({ output: { late: true } });
+    const lateCompleted = await approving;
+    expect(lateCompleted.status).toBe("blocked");
+    expect(lateCompleted.error).toEqual({
+      code: "APPROVAL_CLAIM_EXPIRED",
+      message: "Approval action claim expired",
+    });
+    expect(lateCompleted.actionLedger[0]).toMatchObject({
+      status: "executed",
+      output: { late: true },
+    });
+    expect(adapterCalls).toBe(1);
+
+    const secondAdapterGate = deferred<HostActionAdapterResult>();
+    let markSecondStarted: (() => void) | undefined;
+    const secondStarted = new Promise<void>((resolve) => {
+      markSecondStarted = resolve;
+    });
+    const secondCoordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.write"], approvalRequired: true },
+      adapter: {
+        execute() {
+          adapterCalls += 1;
+          markSecondStarted?.();
+          return secondAdapterGate.promise;
+        },
+      },
+      dryRun: false,
+    });
+    const secondHarness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope()]),
+      hostActions: secondCoordinator,
+      clock,
+    });
+    const secondWaiting = await secondHarness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host again.",
+    });
+    const secondApprove = secondHarness.approve(secondWaiting.id, "apr_1_0", {
+      actor: "alice",
+    });
+    await secondStarted;
+    nowMs += HOST_ACTION_CLAIM_TIMEOUT_MS + 1_000;
+    const stopped = secondHarness.stop(secondWaiting.id);
+    expect(stopped.status).toBe("stopped");
+    secondAdapterGate.resolve({ output: { late: true } });
+    const finalStopped = await secondApprove;
+    expect(finalStopped.status).toBe("stopped");
+    expect(finalStopped.error).toBeUndefined();
+    expect(adapterCalls).toBe(2);
+  });
+
   it("re-checks authorization at approval time and fails closed on inconsistent action records", async () => {
     const repo = fixtureRepo();
     const stateDir = tempDir("smith-p1-state-");
@@ -928,10 +1126,13 @@ describe("approval and steering harness flow", () => {
     });
     const firstApprove = harness.approve(waiting.id, "apr_1_0", { actor: "alice" });
     await adapterStarted;
-    expect(store.load(waiting.id).pendingApproval?.claim).toEqual({
-      actor: "alice",
-      claimedAt: expect.any(String),
-    });
+    expect(store.load(waiting.id).pendingApproval?.claim).toEqual(
+      expect.objectContaining({
+        actor: "alice",
+        claimedAt: expect.any(String),
+        idempotencyKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+      }),
+    );
     await expectSessionError(
       harness.approve(waiting.id, "apr_1_0", { actor: "alice" }),
       "APPROVAL_CONFLICT",

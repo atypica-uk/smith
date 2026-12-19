@@ -18,6 +18,9 @@ export const MAX_STEERING_MESSAGE_CHARS = 4_000;
 /** Maximum steering messages consumed by one model turn boundary. */
 export const MAX_STEERING_BATCH = 4;
 
+/** Age after which an unresolved approval claim may be recovered fail-closed. */
+export const HOST_ACTION_CLAIM_TIMEOUT_MS = 30_000;
+
 const nonBlank = (value: string): boolean => value.trim().length > 0;
 const IsoDateSchema = z.iso.datetime();
 const MAX_TURN = 64;
@@ -144,6 +147,10 @@ export const PendingApprovalSchema = z
       .strictObject({
         actor: HostActorSchema,
         claimedAt: IsoDateSchema,
+        idempotencyKey: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
       })
       .strict()
       .optional(),
@@ -158,9 +165,10 @@ export const ActionLedgerEntrySchema = z
     idempotencyKey: z.string().regex(/^[0-9a-f]{64}$/),
     turn: z.number().int().min(1).max(MAX_TURN),
     action: HostActionNameSchema,
-    status: z.enum(["dry_run", "executed", "failed"]),
+    status: z.enum(["in_flight", "dry_run", "executed", "failed"]),
     reason: SafeReasonSchema.optional(),
     output: HostActionOutputSchema.optional(),
+    dryRun: z.boolean().optional(),
     createdAt: IsoDateSchema,
   })
   .strict()
