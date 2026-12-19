@@ -149,6 +149,7 @@ export {
   type SessionErrorCode,
 } from "./session/errors.js";
 export {
+  type ApprovalDecisionOptions,
   type SessionCapabilityOptions,
   type SessionEnvironmentOptions,
   type SessionHarnessOptions,
@@ -217,6 +218,45 @@ export {
   SessionStore,
   type StateDirOptions,
 } from "./session/store.js";
+export {
+  type HostActionAdapter,
+  type HostActionAdapterRequest,
+  type HostActionAdapterResult,
+  type HostActionAuthorization,
+  type HostActionAuthorizationResult,
+  HostActionCoordinator,
+  type HostActionCoordinatorOptions,
+  type HostActionExecutionResult,
+  hostActionIdempotencyKey,
+  type HostActionPolicy,
+  type HostActionPolicyContext,
+} from "./actions/coordinator.js";
+export {
+  ActionLedgerEntrySchema,
+  type ActionLedgerEntry,
+  HostActionNameSchema,
+  HostActionOutputSchema,
+  HostActionPayloadSchema,
+  HostActionRequestSchema,
+  type HostActionResult,
+  HostActionResultSchema,
+  type HostActionJson,
+  type HostActionPayload,
+  type HostActionRequest,
+  HostActorSchema,
+  MAX_ACTION_LEDGER_ENTRIES,
+  MAX_HOST_ACTION_OUTPUT_BYTES,
+  MAX_HOST_ACTION_PAYLOAD_BYTES,
+  MAX_STEERING_BATCH,
+  MAX_STEERING_MESSAGE_CHARS,
+  MAX_STEERING_QUEUE,
+  normalizeHostActionReason,
+  PendingApprovalSchema,
+  type PendingApproval,
+  SteeringMessageTextSchema,
+  SteeringQueueEntrySchema,
+  type SteeringQueueEntry,
+} from "./actions/schemas.js";
 export { VERSION } from "./version.js";
 export { P0_EVALUATION_SCENARIOS } from "./evaluation/corpus.js";
 export {

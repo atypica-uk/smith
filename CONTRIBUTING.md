@@ -382,6 +382,69 @@ self-certified test success, secret leak) are documented in
 opt-in and separate from CI/default deterministic replay; the existing
 `SMITH_LIVE=1 mise run live-smoke` remains the live smoke.
 
+## Host actions, approvals and steering (P1.2)
+
+`SessionStore` records carry an optimistic `revision` (incremented on every
+update), a bounded `steeringQueue` (max 8 entries, 4,000 chars each), an optional
+`pendingApproval`, and an append-only `actionLedger` (max 32 entries). Writes
+take a private per-session lock and `updateIfRevision` rejects stale revisions
+with `STATE_CONFLICT`; concurrent `steer` calls while a turn is running are
+queued atomically and never overwrite the active turn's updates. Session
+statuses now include `waiting_for_approval` (requires `pendingApproval`) and
+`blocked` (host-side denial/failure; resumable via `steer`).
+
+A runtime turn can request one generic host action (alone in `actionRequests`):
+
+```json
+{
+  "message": "Please perform the host action.",
+  "actionRequests": [
+    {
+      "kind": "host_action",
+      "action": "fixture.echo",
+      "summary": "Echo a bounded payload",
+      "payload": { "text": "hello" }
+    }
+  ]
+}
+```
+
+`HostActionCoordinator` is host-owned and fail-closed by default: configure
+`allowedActions`/`deniedActions`, an optional async `authorize(context)` hook,
+an optional `adapter`, and `dryRun` (default `true`). Payloads are bounded JSON
+objects (8 KiB, depth/node/key limits) and adapter outputs are bounded at 4 KiB.
+Only an approved action executes; dry-run never calls the adapter. Approval
+decisions are host operations:
+
+- policy/authorization denial records a safe `denied` result without an adapter
+  call and moves the session to `blocked` (`HOST_ACTION_DENIED`); `steer` can
+  resume it;
+- allowed actions pause as `waiting_for_approval` with a bounded
+  `pendingApproval`; `smith approve <session-id> --approval-id <id> [--actor <id>]`
+  re-checks authorization, executes once (dry-run or stub adapter), records a
+  `host_action` result/ledger entry and finalizes; `smith deny ...` records a
+  denied result without execution;
+- identical replay of the same `approvalID`/decision/actor is idempotent and
+  returns the existing session/result; conflicting decisions, stale/unknown
+  ids, mismatched actions or actors fail closed with `APPROVAL_CONFLICT`;
+- idempotency keys are SHA-256 over repository/session/action/canonical payload.
+  A repeated approved action with the same key replays the ledger result without
+  calling the adapter again; failed/dry-run entries are recorded too. The
+  ledger is bounded at 32 entries and refuses new host actions fail-closed with
+  `ACTION_LEDGER_FULL` rather than evicting replay keys.
+
+`smith steer <session-id> --message <text> [--script <file> | --live]` queues
+messages for a running session or a `waiting_for_approval` session, and resumes
+a `waiting_for_answer` or `blocked` session with the same pending-question
+context rules as `respond`. Queued messages are drained only at turn
+boundaries in bounded batches (up to 4 entries / bounded message size), recorded
+as `steer` messages; a full queue fails closed with `STEERING_QUEUE_FULL`.
+`stop` works for waiting-for-answer/approval and blocked/running sessions.
+`approve`/`deny` and `steer` accept optional `--live`/`--script` runtime flags
+when queued steering needs a follow-up turn; otherwise approval decisions need
+no model call. P1.2 remains dry-run/trusted-fixture only: real GitHub actions,
+permission scopes and remote writes remain P1.3/P1.4 work.
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:

@@ -8,8 +8,9 @@ initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
 **Status:** P0 flexible dry-run vertical slice complete; P1 in progress (live
-local CLI runner added; approvals/steering, GitHub events/actions and P1
-evaluation remain next). The harness includes a real `FoundryAgentRuntime`
+local CLI runner, generic host-action approvals/idempotency ledger and
+steering/blocked state added; GitHub events/actions and P1 evaluation remain
+next). The harness includes a real `FoundryAgentRuntime`
 (model policy/budget config, custom Smith tools plus skill loading via Code
 Mode, bounded prompt/history, structured turn envelopes) alongside the
 deterministic scripted runtime double used in offline tests. The CLI supports

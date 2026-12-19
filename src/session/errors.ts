@@ -17,6 +17,10 @@ export type SessionErrorCode =
   | "INVALID_ACTION"
   | "RUNTIME_ERROR"
   | "INVALID_OPTIONS"
+  | "STATE_CONFLICT"
+  | "STEERING_QUEUE_FULL"
+  | "APPROVAL_CONFLICT"
+  | "ACTION_LEDGER_FULL"
   | "SCRIPT_INVALID";
 
 /** Fail-closed error with a stable code for host-boundary operations. */

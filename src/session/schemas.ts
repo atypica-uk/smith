@@ -1,4 +1,15 @@
 import { z } from "zod";
+import {
+  ActionLedgerEntrySchema,
+  HostActionNameSchema,
+  HostActionPayloadSchema,
+  HostActionResultSchema,
+  HostActionRequestSchema,
+  MAX_ACTION_LEDGER_ENTRIES,
+  MAX_STEERING_QUEUE,
+  PendingApprovalSchema,
+  SteeringQueueEntrySchema,
+} from "../actions/schemas.js";
 import { CommandResultSchema, WorkspaceStateSchema } from "../environment/schemas.js";
 
 /** Version of the persisted session record schema. */
@@ -65,10 +76,12 @@ const nonBlank = (value: string): boolean => value.trim().length > 0;
 
 const IsoDateSchema = z.iso.datetime();
 
-/** Session lifecycle statuses supported by the P0.2 walking skeleton. */
+/** Session lifecycle statuses supported by the durable session harness. */
 export const SessionStatusSchema = z.enum([
   "running",
   "waiting_for_answer",
+  "waiting_for_approval",
+  "blocked",
   "done",
   "failed",
   "stopped",
@@ -150,6 +163,7 @@ export const ActionRequestSchema = z.discriminatedUnion("kind", [
       items: z.array(SplitProposalItemSchema).max(MAX_SPLIT_ITEMS).optional(),
     })
     .strict(),
+  HostActionRequestSchema,
 ]);
 /** Validated dry-run action request from a turn envelope. */
 export type ActionRequest = z.infer<typeof ActionRequestSchema>;
@@ -199,7 +213,7 @@ export const SessionMessageSchema = z
   .strictObject({
     id: z.string().regex(/^msg_[0-9]+_(user|assistant)$/),
     role: z.enum(["user", "assistant"]),
-    kind: z.enum(["request", "follow_up", "repair_feedback", "message"]),
+    kind: z.enum(["request", "follow_up", "steer", "repair_feedback", "message"]),
     text: z.string().min(1).max(MAX_MESSAGE_CHARS),
     turn: z.number().int().min(1).max(MAX_TURNS_LIMIT),
     createdAt: IsoDateSchema,
@@ -224,12 +238,40 @@ export const StoredActionRequestSchema = z
   .strictObject({
     id: z.string().regex(/^act_[0-9]+_[0-9]+$/),
     turn: z.number().int().min(1).max(MAX_TURNS_LIMIT),
-    kind: z.enum(["publish_change", "propose_split"]),
+    kind: z.enum(["publish_change", "propose_split", "host_action"]),
     summary: z.string().min(1).max(MAX_ACTION_SUMMARY_CHARS),
     items: z.array(SplitProposalItemSchema).max(MAX_SPLIT_ITEMS).optional(),
+    action: HostActionNameSchema.optional(),
+    payload: HostActionPayloadSchema.optional(),
     createdAt: IsoDateSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((request, ctx) => {
+    if (request.kind === "host_action" && request.action === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["action"],
+        message: "Host action requests require an action name",
+      });
+    }
+    if (
+      request.kind !== "host_action" &&
+      (request.action !== undefined || request.payload !== undefined)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["action"],
+        message: "Only host action requests may carry action/payload fields",
+      });
+    }
+    if (request.kind !== "propose_split" && request.items !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items"],
+        message: "Only split proposals may carry items",
+      });
+    }
+  });
 /** Stored action request record. */
 export type StoredActionRequest = z.infer<typeof StoredActionRequestSchema>;
 
@@ -305,6 +347,7 @@ export type SplitActionResult = z.infer<typeof SplitActionResultSchema>;
 export const ActionResultSchema = z.discriminatedUnion("kind", [
   PublishActionResultSchema,
   SplitActionResultSchema,
+  HostActionResultSchema,
 ]);
 /** Validated persisted dry-run action result. */
 export type ActionResult = z.infer<typeof ActionResultSchema>;
@@ -332,9 +375,13 @@ export const SessionRecordSchema = z
     turnCount: z.number().int().min(1).max(MAX_TURNS_LIMIT),
     maxTurns: z.number().int().min(1).max(MAX_TURNS_LIMIT),
     messages: z.array(SessionMessageSchema).max(MAX_HISTORY_MESSAGES),
+    revision: z.number().int().min(0).default(0),
+    steeringQueue: z.array(SteeringQueueEntrySchema).max(MAX_STEERING_QUEUE).default([]),
     pendingQuestion: PendingQuestionSchema.optional(),
+    pendingApproval: PendingApprovalSchema.optional(),
     actionRequests: z.array(StoredActionRequestSchema).max(MAX_ACTION_REQUESTS),
     actionResults: z.array(ActionResultSchema).max(MAX_ACTION_RESULTS).default([]),
+    actionLedger: z.array(ActionLedgerEntrySchema).max(MAX_ACTION_LEDGER_ENTRIES).default([]),
     historyTruncated: z.boolean(),
     error: SessionErrorRecordSchema.optional(),
     createdAt: IsoDateSchema,
@@ -356,6 +403,20 @@ export const SessionRecordSchema = z
         message: "Only waiting sessions may have a pending question",
       });
     }
+    if (session.status === "waiting_for_approval" && session.pendingApproval === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pendingApproval"],
+        message: "Waiting-for-approval sessions require a pending approval",
+      });
+    }
+    if (session.status !== "waiting_for_approval" && session.pendingApproval !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pendingApproval"],
+        message: "Only waiting-for-approval sessions may have a pending approval",
+      });
+    }
     if (session.status === "failed" && session.error === undefined) {
       ctx.addIssue({
         code: "custom",
@@ -363,11 +424,15 @@ export const SessionRecordSchema = z
         message: "Failed sessions require an error record",
       });
     }
-    if (session.status !== "failed" && session.error !== undefined) {
+    if (
+      session.status !== "failed" &&
+      session.status !== "blocked" &&
+      session.error !== undefined
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["error"],
-        message: "Only failed sessions may have an error record",
+        message: "Only failed or blocked sessions may have an error record",
       });
     }
     if (session.turnCount > session.maxTurns) {
