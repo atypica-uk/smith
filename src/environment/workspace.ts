@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type EnvironmentConfig, validateEnvironmentConfig } from "./config.js";
 import { runWorkspaceCommand } from "./command.js";
+import { sliceCodePoints } from "./text.js";
 import { EnvironmentError } from "./errors.js";
 import {
   MAX_STORED_COMMAND_OUTPUT_CHARS,
@@ -255,7 +256,7 @@ export function clipStoredCommandResult(result: CommandResult): CommandResult {
   const clip = (value: string): { value: string; truncated: boolean } => {
     if (value.length <= MAX_STORED_COMMAND_OUTPUT_CHARS) return { value, truncated: false };
     return {
-      value: `${value.slice(0, MAX_STORED_COMMAND_OUTPUT_CHARS)}\n[truncated]`,
+      value: `${sliceCodePoints(value, MAX_STORED_COMMAND_OUTPUT_CHARS)}\n[truncated]`,
       truncated: true,
     };
   };

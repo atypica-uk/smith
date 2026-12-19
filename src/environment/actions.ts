@@ -1,7 +1,17 @@
+import { statSync } from "node:fs";
 import { runWorkspaceCommand } from "./command.js";
 import type { EnvironmentConfig } from "./config.js";
 import type { CommandResult, WorkspaceState } from "./schemas.js";
+import { sliceCodePoints } from "./text.js";
 import { captureWorkspaceState } from "./workspace.js";
+
+function workspaceAvailable(workspaceRoot: string): boolean {
+  try {
+    return statSync(workspaceRoot).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /** Maximum bounded failure feedback characters fed back to a repair turn. */
 export const MAX_REPAIR_FEEDBACK_CHARS = 8_000;
@@ -51,7 +61,7 @@ export function buildRepairFeedback(checks: readonly CommandResult[]): string {
   const text = lines.join("\n");
   const marker = "\n[truncated]";
   if (text.length <= MAX_REPAIR_FEEDBACK_CHARS) return text;
-  return `${text.slice(0, MAX_REPAIR_FEEDBACK_CHARS - marker.length)}${marker}`;
+  return `${sliceCodePoints(text, MAX_REPAIR_FEEDBACK_CHARS - marker.length)}${marker}`;
 }
 
 /**
@@ -66,7 +76,7 @@ export async function evaluatePublishChecks(
   if (options.config === undefined) {
     return { status: "blocked", reason: "no_environment", checks: [] };
   }
-  if (options.workspaceRoot === undefined) {
+  if (options.workspaceRoot === undefined || !workspaceAvailable(options.workspaceRoot)) {
     return { status: "blocked", reason: "no_workspace", checks: [] };
   }
   const checkNames = Object.keys(options.config.commands)
@@ -84,10 +94,24 @@ export async function evaluatePublishChecks(
   let allPassed = true;
   for (const name of checkNames) {
     for (const spec of options.config.commands[name] ?? []) {
-      const result = await runWorkspaceCommand(spec, {
-        workspaceRoot: options.workspaceRoot,
-        name,
-      });
+      if (!workspaceAvailable(options.workspaceRoot)) {
+        return { status: "blocked", reason: "no_workspace", checks };
+      }
+      let result: CommandResult;
+      try {
+        result = await runWorkspaceCommand(spec, {
+          workspaceRoot: options.workspaceRoot,
+          name,
+        });
+      } catch {
+        return {
+          status: "blocked",
+          reason: workspaceAvailable(options.workspaceRoot)
+            ? "workspace_capture_failed"
+            : "no_workspace",
+          checks,
+        };
+      }
       checks.push(result);
       if (commandFailed(result)) {
         allPassed = false;
@@ -100,7 +124,13 @@ export async function evaluatePublishChecks(
   try {
     workspace = await captureWorkspaceState(options.workspaceRoot);
   } catch {
-    return { status: "blocked", reason: "workspace_capture_failed", checks };
+    return {
+      status: "blocked",
+      reason: workspaceAvailable(options.workspaceRoot)
+        ? "workspace_capture_failed"
+        : "no_workspace",
+      checks,
+    };
   }
   if (!allPassed) {
     return {

@@ -172,10 +172,10 @@ session start the harness copies the trusted local fixture checkout (excluding
 `.git` metadata) into a private temporary workspace outside the repo and state
 directory, runs configured setup commands, and creates a fresh baseline Git
 commit. The original fixture stays untouched; `workspacePath` is stored in the
-session record for resume, and cleanup is explicit via
-`harness.cleanupWorkspace(sessionId)` or `disposeWorkspace(path)`. Embedded P0
-mode is not a sandbox for untrusted repositories; isolated execution/capture
-remains the later Foundry #9 boundary.
+session record for resume, and cleanup is explicit for terminal sessions via
+`harness.cleanupWorkspace(sessionId)` or `disposeWorkspace(path)` (active
+sessions reject cleanup). Embedded P0 mode is not a sandbox for untrusted
+repositories; isolated execution/capture remains the later Foundry #9 boundary.
 
 Envelope `actionRequests` are processed as host-owned dry-run actions:
 
@@ -186,7 +186,9 @@ Envelope `actionRequests` are processed as host-owned dry-run actions:
   check feeds bounded feedback (at most 8000 chars) into an automatic
   `repair_feedback` turn; `maxRepairAttempts` defaults to 1 (0-5) and turn limits
   also apply. After exhausted attempts the action finalizes `blocked`; models
-  never self-certify checks.
+  never self-certify checks. Each repair turn still records its own
+  `publish_change` action request for audit, while the final logical action
+  result references the original request and records the total attempt count.
 - `propose_split` records a structured dry-run proposal (summary plus up to 16
   bounded title/details items) without running code gates.
 - Unknown, malformed, oversized or duplicate `publish_change` requests fail

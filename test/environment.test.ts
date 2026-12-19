@@ -15,6 +15,7 @@ import {
   captureWorkspaceState,
   disposeWorkspace,
   EnvironmentError,
+  evaluatePublishChecks,
   loadEnvironmentConfig,
   MAX_COMMAND_OUTPUT_BYTES,
   MAX_ENVIRONMENT_CONFIG_BYTES,
@@ -257,6 +258,73 @@ describe("workspace commands", () => {
     expect(bounded.stdout).not.toContain("\uFFFD");
     expect(bounded.stderr).not.toContain("\uFFFD");
     expect(MAX_COMMAND_OUTPUT_BYTES).toBe(65_536);
+
+    const detachedScript = [
+      "const { spawn } = require('node:child_process');",
+      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], {",
+      "  detached: true,",
+      "  stdio: 'inherit',",
+      "});",
+      "child.unref();",
+      "setTimeout(() => {}, 5000);",
+    ].join("\n");
+    const detached = await runWorkspaceCommand(
+      {
+        command: "node",
+        args: ["-e", detachedScript],
+        timeoutMs: 100,
+      },
+      { workspaceRoot: workspace, name: "test" },
+    );
+    expect(detached.timedOut).toBe(true);
+    expect(detached.exitCode).toBeNull();
+    expect(detached.signal).toBe("SIGKILL");
+    expect(detached.durationMs).toBeLessThan(1_000);
+  });
+
+  it("returns blocked evaluations for missing or deleted workspaces", async () => {
+    const config = validateEnvironmentConfig({
+      version: 1,
+      commands: {
+        test: [{ command: "node", args: ["-e", "process.exit(0)"] }],
+      },
+    });
+    const missing = await evaluatePublishChecks({
+      config,
+      workspaceRoot: path.join(tempDir("smith-missing-workspace-"), "gone"),
+    });
+    expect(missing).toEqual({ status: "blocked", reason: "no_workspace", checks: [] });
+    const noWorkspace = await evaluatePublishChecks({ config });
+    expect(noWorkspace).toEqual({ status: "blocked", reason: "no_workspace", checks: [] });
+    const noEnvironment = await evaluatePublishChecks({ workspaceRoot: tempDir("smith-env-") });
+    expect(noEnvironment).toEqual({ status: "blocked", reason: "no_environment", checks: [] });
+
+    const workspace = tempDir("smith-deleted-workspace-");
+    const deletingConfig = validateEnvironmentConfig({
+      version: 1,
+      commands: {
+        test: [
+          {
+            command: "node",
+            args: [
+              "-e",
+              "require('node:fs').rmSync(process.cwd(), { recursive: true, force: true })",
+            ],
+          },
+          { command: "node", args: ["-e", "console.log('second should not run')"] },
+        ],
+      },
+    });
+    const deleted = await evaluatePublishChecks({
+      config: deletingConfig,
+      workspaceRoot: workspace,
+    });
+    expect(deleted).toMatchObject({
+      status: "blocked",
+      reason: "no_workspace",
+      checks: [expect.objectContaining({ exitCode: 0 })],
+    });
+    if (deleted.status === "blocked") expect(deleted.checks).toHaveLength(1);
   });
 });
 

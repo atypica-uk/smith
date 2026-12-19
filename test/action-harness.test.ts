@@ -65,6 +65,20 @@ function testConfig(extra: Record<string, unknown> = {}) {
   });
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function makeHarness(
   runtime: AgentRuntime,
   options: {
@@ -568,6 +582,7 @@ describe("host dry-run actions", () => {
     expect(noisyFeedback).toHaveLength(2);
     expect(noisyFeedback[1]?.length).toBeLessThanOrEqual(MAX_REPAIR_FEEDBACK_CHARS);
     expect(noisyFeedback[1]).toContain("[truncated]");
+    expect(hasLoneSurrogate(noisyFeedback[1] ?? "")).toBe(false);
     expect(noisySession.actionResults[0]).toMatchObject({
       kind: "publish_change",
       status: "blocked",
@@ -580,6 +595,7 @@ describe("host dry-run actions", () => {
     expect(noisyResult.checks[0].stderr.length).toBeLessThanOrEqual(
       MAX_STORED_COMMAND_OUTPUT_CHARS + 12,
     );
+    expect(hasLoneSurrogate(noisyResult.checks[0].stderr)).toBe(false);
 
     const timeoutConfig = validateEnvironmentConfig({
       version: 1,
@@ -709,6 +725,59 @@ describe("host dry-run actions", () => {
         SessionError,
       );
     }
+  });
+
+  it("finalizes blocked when the workspace disappears and rejects active cleanup", async () => {
+    const repo = fixtureRepo();
+    const parent = tempDir("smith-workspace-parent-");
+    const runtime: AgentRuntime = {
+      async runTurn(input, capabilities) {
+        if (capabilities === undefined) throw new Error("capabilities missing");
+        if (input.userMessage === "cleanup active") {
+          return { message: "Need confirmation.", question: { text: "Continue?" } };
+        }
+        for (const entry of readdirSync(parent)) {
+          if (entry.startsWith("smith-workspace-")) {
+            rmSync(path.join(parent, entry), { recursive: true, force: true });
+          }
+        }
+        return {
+          message: "Workspace disappeared before publish.",
+          actionRequests: [{ kind: "publish_change", summary: "Publish after delete" }],
+        };
+      },
+    };
+    const { harness, store } = makeHarness(runtime, {
+      environment: testConfig(),
+      workspaceParentDir: parent,
+    });
+    const deleted = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Delete workspace then publish.",
+    });
+    expect(deleted.status).toBe("done");
+    expect(deleted.actionResults).toHaveLength(1);
+    expect(deleted.actionResults[0]).toMatchObject({
+      kind: "publish_change",
+      status: "blocked",
+      reason: "no_workspace",
+      checks: [],
+    });
+    expect(store.load(deleted.id).status).toBe("done");
+
+    const active = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "cleanup active",
+    });
+    expect(active.status).toBe("waiting_for_answer");
+    expect(() => harness.cleanupWorkspace(active.id)).toThrowError(SessionError);
+    expect(existsSync(active.workspacePath ?? "")).toBe(true);
+    const stopped = harness.stop(active.id);
+    expect(stopped.status).toBe("stopped");
+    const cleaned = harness.cleanupWorkspace(active.id);
+    expect(cleaned.workspacePath).toBeUndefined();
   });
 
   it("fails closed on setup failure and records publish actions through the CLI", async () => {

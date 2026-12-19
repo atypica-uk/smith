@@ -10,7 +10,7 @@ import {
 import { createBuiltinToolRegistry } from "../capabilities/repo-tools.js";
 import { createBuiltinSkillRegistry, type SkillRegistry } from "../capabilities/skills.js";
 import { ToolRegistry } from "../capabilities/tools.js";
-import { evaluatePublishChecks } from "../environment/actions.js";
+import { evaluatePublishChecks, type PublishEvaluation } from "../environment/actions.js";
 import { type EnvironmentConfig, validateEnvironmentConfig } from "../environment/config.js";
 import { EnvironmentError } from "../environment/errors.js";
 import type { CommandResult, WorkspaceState } from "../environment/schemas.js";
@@ -368,6 +368,12 @@ export class SessionHarness {
   cleanupWorkspace(sessionId: string): SessionRecord {
     const current = this.store.load(sessionId);
     if (current.workspacePath === undefined) return current;
+    if (current.status === "running" || current.status === "waiting_for_answer") {
+      throw new SessionError(
+        "INVALID_TRANSITION",
+        `Cannot clean workspace of active session ${current.id} (status: ${current.status})`,
+      );
+    }
     disposeWorkspace(current.workspacePath);
     const updatedAt = this.clock().toISOString();
     return this.store.update(sessionId, (session) => {
@@ -533,10 +539,15 @@ export class SessionHarness {
       }
       const attemptNumber = activePublish === undefined ? 1 : activePublish.attempts + 1;
       const original = activePublish?.original ?? publishStored;
-      const evaluation = await evaluatePublishChecks({
-        ...(this.environmentConfig === undefined ? {} : { config: this.environmentConfig }),
-        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
-      });
+      let evaluation: PublishEvaluation;
+      try {
+        evaluation = await evaluatePublishChecks({
+          ...(this.environmentConfig === undefined ? {} : { config: this.environmentConfig }),
+          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+        });
+      } catch {
+        evaluation = { status: "blocked", reason: "workspace_capture_failed", checks: [] };
+      }
       if (evaluation.status === "ready") {
         const result = this.buildPublishResult(
           original,

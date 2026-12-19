@@ -213,16 +213,28 @@ export function runWorkspaceCommand(
       if (child.pid !== undefined && process.platform !== "win32") {
         try {
           process.kill(-child.pid, "SIGKILL");
-          return;
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            timedOut = true;
+          }
+        }
+      } else {
+        try {
+          child.kill("SIGKILL");
         } catch {
           timedOut = true;
         }
       }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       try {
-        child.kill("SIGKILL");
+        child.unref();
       } catch {
-        finish(null, null);
+        timedOut = true;
       }
+      finish(null, "SIGKILL");
     }, timeoutMs);
   });
 }
