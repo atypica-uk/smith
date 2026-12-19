@@ -36,3 +36,7 @@ description = "Opt-in live model smoke (set SMITH_LIVE=1; local Ollama by defaul
 [tasks.evaluate-p0]
 run = "pnpm exec tsup >/dev/null && node scripts/evaluate-p0.mjs"
 description = "Run deterministic P0 evaluation corpus (privacy-safe JSON baseline)"
+
+[tasks.evaluate-p1]
+run = "pnpm exec tsup >/dev/null && node scripts/evaluate-p1.mjs"
+description = "Run deterministic P0+P1 evaluation corpus (privacy-safe JSON baseline)"

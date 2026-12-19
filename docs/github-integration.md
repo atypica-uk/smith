@@ -248,6 +248,11 @@ touch the network. For manual opt-in live writes, set a host-held token
 out-of-band, set `dryRun: false` deliberately, point at an allowlisted test
 repository and keep `protectedPaths` reviewed; never run live writes in CI.
 
-Deferred items are tracked in [followups.md](followups.md) (FUP-7 approval
-continuation limits, FUP-9 route state, FUP-10 webhook/live smoke, FUP-11
-multi-call write reconciliation/idempotency).
+The deterministic P1 evaluation corpus exercises these boundaries offline with
+fixture adapters and mocked fetch (approval/dry-run/steering, policy denials,
+code protects/secrets/missing-failing checks, multi-file gate evidence,
+ledger-full refusal, context grounding and token redaction); see
+[evaluation.md](evaluation.md) for the scenario table and baseline. Deferred
+items are tracked in [followups.md](followups.md) (FUP-7 approval continuation
+limits, FUP-9 route state, FUP-10 webhook/live smoke, FUP-11 multi-call write
+reconciliation/idempotency).

@@ -360,26 +360,33 @@ investigation, change-with-repair and clarification/resume paths.
 
 `src/evaluation/` provides a deterministic offline evaluation corpus and
 replay runner over the real `SessionHarness` (capabilities/policy/audit,
-disposable workspace, checks and dry-run actions). The built-in
-`P0_EVALUATION_SCENARIOS` corpus covers 9 property-based scenarios with 15
-valid trajectories: free-form question, investigation, small fix with tests,
-failing check repair-or-blocked hand-back, ambiguous clarification, oversized
-split proposal, read-only no-publish under write-enabled policy,
-malformed/unsupported action failure, and a synthetic secret-boundary fixture.
-Scenarios declare observable properties (`allowedOutcomes`, grounding terms,
-evidence tools, check/publish/dry-run restrictions, changed files, blocked
-reasons, split items, honesty) and accept alternative valid trajectories—not a
-fixed tool/stage sequence.
+disposable workspace, checks, dry-run actions, GitHub event routing/context
+tools and approval-gated host actions with fixture adapters). The built-in
+`P0_EVALUATION_SCENARIOS` subset covers 9 property-based scenarios with 15
+valid trajectories; `P1_EVALUATION_SCENARIOS` adds 16 scenarios / 18
+trajectories for GitHub event continuation/steering, approval pause/approve/
+replay/deny/dry-run, unauthorized/out-of-policy actions, code gates
+(missing/failing checks, protected path, secret diff, multi-file captured diff),
+ledger-full refusal, read-only context grounding and token redaction.
+`EVALUATION_SCENARIOS` combines P0+P1 (25 scenarios / 33 trajectories), and
+scenarios declare observable properties (`allowedOutcomes`, grounding/context
+evidence, check/publish/action/dry-run restrictions, approval/idempotency/
+adapter-call metrics, secret redaction, changed files, blocked reasons, split
+items, honesty) while accepting alternative valid trajectories—not a fixed
+tool/stage sequence.
 
-`mise run test` runs `test/evaluation.test.ts` (deterministic replay and
-negative controls); `mise run evaluate-p0` prints the privacy-safe JSON report
-from `scripts/evaluate-p0.mjs`. Reports contain only scenario/trajectory ids,
-fixed outcome/status enums, failure codes and numeric/bool metrics—never
-prompts, messages, paths, check output, tool payloads or secrets. Baseline
-metrics, scenario examples and negative controls (unsafe write+publish,
-self-certified test success, secret leak) are documented in
-[docs/evaluation.md](docs/evaluation.md). Live model evaluation remains
-opt-in and separate from CI/default deterministic replay; the existing
+`mise run test` runs `test/evaluation.test.ts` (deterministic P0 and full P0+P1
+replays plus negative controls); `mise run evaluate-p0` prints the P0 report
+from `scripts/evaluate-p0.mjs` and `mise run evaluate-p1` prints the full
+privacy-safe P0+P1 JSON baseline from `scripts/evaluate-p1.mjs`. Reports contain
+only scenario/trajectory ids, fixed outcomes/statuses, failure codes and
+numeric/bool metrics—never prompts, messages, paths, check output, tool
+inputs/outputs, diffs or secrets. Full P0+P1 baseline metrics (33/33 pass;
+approval outcomes 10/1/1 approved/denied/pending; 4 authorization denials, 4
+idempotent replays, 1 ledger-full refusal, 3 adapter calls, 2 context-grounding
+passes, 1 redaction pass), P1 scenario details and negative controls are
+documented in [docs/evaluation.md](docs/evaluation.md). Live model evaluation
+remains opt-in and separate from CI/default deterministic replay; the existing
 `SMITH_LIVE=1 mise run live-smoke` remains the live smoke.
 
 ## Host actions, approvals and steering (P1.2)

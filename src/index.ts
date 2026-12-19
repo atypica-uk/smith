@@ -389,7 +389,11 @@ export {
 } from "./github/schemas.js";
 export { GitHubRouteStateStore } from "./github/state.js";
 
-export { P0_EVALUATION_SCENARIOS } from "./evaluation/corpus.js";
+export {
+  EVALUATION_SCENARIOS,
+  P0_EVALUATION_SCENARIOS,
+  P1_EVALUATION_SCENARIOS,
+} from "./evaluation/corpus.js";
 export {
   buildEvaluationReport,
   evaluateCorpus,
@@ -399,7 +403,11 @@ export {
   EVALUATION_CORPUS_VERSION,
   EVALUATION_LATENCY_BUDGET_MS,
   type EvaluationCheckSpec,
+  type EvaluationDriverStep,
   type EvaluationFixture,
+  type EvaluationGitHubActionsConfig,
+  type EvaluationGitHubConfig,
+  type EvaluationGitHubContextConfig,
   type EvaluationOutcome,
   type EvaluationReport,
   type EvaluationReportMetrics,

@@ -7,13 +7,15 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** P0 flexible dry-run vertical slice complete; P1 in progress (live
-local CLI runner, generic host-action approvals/idempotency ledger,
-steering/blocked state, GitHub-shaped event normalization/continuation,
-bounded read-only GitHub context tools and approval-gated GitHub host actions
-added; P1 evaluation remains next). See
-[docs/github-integration.md](docs/github-integration.md) for GitHub policy,
-approval, gate and token-scope guidance. The harness includes a real `FoundryAgentRuntime`
+**Status:** P0 flexible dry-run vertical slice and P1 living interactions
+complete: live local CLI, generic approvals/idempotency/steering, GitHub event
+normalization/continuation, bounded read-only GitHub context tools, approval-
+gated GitHub host actions with code gates, and the deterministic P0+P1
+evaluation corpus/baseline. P1 keeps dry-run/approval defaults and has no
+autonomous merge; APM/observability context and exception triage are next
+(P2). See [docs/github-integration.md](docs/github-integration.md) and
+[docs/evaluation.md](docs/evaluation.md) for integration and evaluation
+guidance. The harness includes a real `FoundryAgentRuntime`
 (model policy/budget config, custom Smith tools plus skill loading via Code
 Mode, bounded prompt/history, structured turn envelopes) alongside the
 deterministic scripted runtime double used in offline tests. The CLI supports
@@ -62,10 +64,10 @@ fixture format.
 The deterministic evaluation corpus runs in `mise run test` and via
 `mise run evaluate-p0`; see [docs/evaluation.md](docs/evaluation.md). The
 opt-in real-model smoke is `SMITH_LIVE=1 mise run live-smoke` (see
-[CONTRIBUTING.md](CONTRIBUTING.md) and `.env.example`). P0 implementation
-evidence is recorded in the dated
-[P0 outcome](docs/superpowers/specs/2026-12-19-smith-p0-outcome.md) and
+[CONTRIBUTING.md](CONTRIBUTING.md) and `.env.example`). P0/P1 implementation evidence is recorded in the dated
+[P0 outcome](docs/superpowers/specs/2026-12-19-smith-p0-outcome.md),
 [P0.6 evaluation outcome](docs/superpowers/specs/2026-12-19-smith-p0.6-evaluation-outcome.md)
+and [P1 outcome](docs/superpowers/specs/2026-12-19-smith-p1-outcome.md)
 records.
 
 Contributions and agent changes follow [AGENTS.md](AGENTS.md) (small phased PRs,
