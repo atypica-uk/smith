@@ -29,3 +29,14 @@ export class SessionError extends Error {
     this.code = code;
   }
 }
+
+/** Base error for runtime adapters carrying a bounded, safe failure code and message. */
+export class RuntimeAdapterError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "RuntimeAdapterError";
+    this.code = code;
+  }
+}

@@ -9,4 +9,5 @@ export default defineConfig({
   dts: true,
   clean: true,
   sourcemap: true,
+  external: ["@atypica/foundry", "@opencode/sdk", "@opencode/client"],
 });

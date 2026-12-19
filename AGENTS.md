@@ -125,6 +125,11 @@ A change is ready to merge when:
   from target repository/PR files. Commands run as configured argv without a
   shell, with minimal environment, timeouts, output bounds and disposable
   workspace copies; dry-run actions never contain remote write paths in P0.
+- Foundry embedded runs are for trusted fixtures only (not a sandbox); P0
+  prompts/history/tool input/output/budgets are bounded, model credentials stay
+  in host environment, and live smoke is opt-in (never default CI). Do not move
+  untrusted repositories off isolated execution without the security work
+  tracked under the host/isolated issues.
 - Credentials stay host-side as environment/source references, never inline in
   config, prompts, logs, payloads or agent containers. Host code owns side
   effects, approvals and audit. Do not load arbitrary plugin packages from
