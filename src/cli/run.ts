@@ -1,8 +1,16 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { SessionError } from "../session/errors.js";
+import {
+  loadEnvironmentConfig,
+  MAX_COMMAND_CHARS,
+  type EnvironmentConfig,
+  validateEnvironmentConfig,
+} from "../environment/config.js";
+import { EnvironmentError } from "../environment/errors.js";
+import { FoundryAgentRuntime, type FoundryEngineFactory } from "../foundry/adapter.js";
+import { RuntimeAdapterError, SessionError } from "../session/errors.js";
 import { SessionHarness, stopSession } from "../session/harness.js";
-import { ScriptedRuntime } from "../session/runtime.js";
+import { ScriptedRuntime, type AgentRuntime } from "../session/runtime.js";
 import {
   MAX_REQUEST_CHARS,
   MAX_SCRIPT_FILE_BYTES,
@@ -19,18 +27,20 @@ export interface CliIO {
   stderr(text: string): void;
 }
 
-/** Host context overrides for resolving environment and home defaults. */
+/** Host context overrides for resolving environment, home, state and runtime defaults. */
 export interface CliContext {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
+  /** Optional Foundry engine factory override for live CLI tests or host injection. */
+  engineFactory?: FoundryEngineFactory;
 }
 
 const HELP_TEXT = `Smith — engineering task agent built on Foundry
 
 Usage:
   smith [options]
-  smith run --repo <path> (--request <text> | --request-file <path>) --script <file> [options]
-  smith respond <session-id> --message <text> --script <file> [options]
+  smith run --repo <path> (--request <text> | --request-file <path>) (--script <file> | --live) [options]
+  smith respond <session-id> --message <text> (--script <file> | --live) [options]
   smith status <session-id> [options]
   smith list [options]
   smith stop <session-id> [options]
@@ -50,6 +60,12 @@ Options:
   --request-file <path>   Read free-form request text from a file (run)
   --message <text>        Follow-up answer text (respond)
   --script <path>         JSON array of scripted runtime turn envelopes (run/respond)
+  --live                  Use the real Foundry runtime (run/respond)
+  --env-config <path>     Host-supplied environment config for live runs/checks
+  --workspace-parent <dir> Parent directory for disposable live workspaces
+  --model-provider <id>   Model provider override for live mode (also SMITH_MODEL_PROVIDER)
+  --model-id <id>         Model id override for live mode (also SMITH_MODEL_ID)
+  --allow-write           Allow scoped write/edit tools in live turns (default false)
   --source <value>        Request source: local or fixture (default local)
   --state-dir <dir>       State directory (default $SMITH_STATE_DIR or XDG state)
   --json                  Print the session record or list as JSON
@@ -174,6 +190,79 @@ function readBoundedFile(filePath: string, maxBytes: number, label: string): str
   }
 }
 
+const LIVE_ONLY_FLAGS = [
+  "--env-config",
+  "--workspace-parent",
+  "--model-provider",
+  "--model-id",
+  "--allow-write",
+] as const;
+
+function selectRuntimeMode(flags: Record<string, string | true>): "live" | "script" {
+  const live = booleanFlag(flags, "--live");
+  const script = optionalValue(flags, "--script");
+  if (live && script !== undefined) {
+    throw new CliUsageError("Specify exactly one of --live or --script");
+  }
+  if (!live && script === undefined) {
+    throw new CliUsageError("Missing required option: --script (or pass --live)");
+  }
+  if (!live) {
+    const invalid = LIVE_ONLY_FLAGS.find((name) => flags[name] !== undefined);
+    if (invalid !== undefined) {
+      throw new CliUsageError(`Option ${invalid} requires --live`);
+    }
+    return "script";
+  }
+  return "live";
+}
+
+function defaultLiveEnvironmentConfig(): EnvironmentConfig {
+  const command = process.execPath.length <= MAX_COMMAND_CHARS ? process.execPath : "node";
+  return validateEnvironmentConfig({
+    version: 1,
+    commands: { setup: [{ command, args: ["-e", ""] }] },
+  });
+}
+
+function liveEnvironmentConfig(flags: Record<string, string | true>): EnvironmentConfig {
+  const configPath = optionalValue(flags, "--env-config");
+  return configPath === undefined
+    ? defaultLiveEnvironmentConfig()
+    : loadEnvironmentConfig(configPath);
+}
+
+function loadLiveRuntime(
+  flags: Record<string, string | true>,
+  context: CliContext,
+): FoundryAgentRuntime {
+  const providerID = optionalValue(flags, "--model-provider");
+  const modelID = optionalValue(flags, "--model-id");
+  return new FoundryAgentRuntime({
+    ...(context.env === undefined ? {} : { env: context.env }),
+    ...(providerID === undefined ? {} : { providerID }),
+    ...(modelID === undefined ? {} : { modelID }),
+    ...(context.engineFactory === undefined ? {} : { engineFactory: context.engineFactory }),
+  });
+}
+
+function liveHarnessOptions(flags: Record<string, string | true>): {
+  environment: { config: EnvironmentConfig; workspaceParentDir?: string };
+  capabilities: { policy: { allowWrite: boolean } };
+} {
+  const environmentConfig = liveEnvironmentConfig(flags);
+  const workspaceParentDir = optionalValue(flags, "--workspace-parent");
+  return {
+    environment: {
+      config: environmentConfig,
+      ...(workspaceParentDir === undefined ? {} : { workspaceParentDir }),
+    },
+    capabilities: {
+      policy: { allowWrite: booleanFlag(flags, "--allow-write") },
+    },
+  };
+}
+
 function loadScriptedRuntime(scriptPath: string): ScriptedRuntime {
   const raw = readBoundedFile(scriptPath, MAX_SCRIPT_FILE_BYTES, "Script");
   let parsed: unknown;
@@ -247,16 +336,27 @@ function printSession(io: CliIO, session: SessionRecord, json: boolean): void {
 async function runStart(argv: readonly string[], io: CliIO, context: CliContext): Promise<number> {
   const parsed = parseArgv(
     argv,
-    ["--repo", "--request", "--request-file", "--script", "--source", "--state-dir"],
-    ["--json"],
+    [
+      "--repo",
+      "--request",
+      "--request-file",
+      "--script",
+      "--env-config",
+      "--workspace-parent",
+      "--model-provider",
+      "--model-id",
+      "--source",
+      "--state-dir",
+    ],
+    ["--json", "--live", "--allow-write"],
   );
   noPositionals(parsed.positionals);
   const repository = requiredValue(parsed.flags, "--repo");
-  const scriptPath = requiredValue(parsed.flags, "--script");
   const text = loadRequestText(
     optionalValue(parsed.flags, "--request"),
     optionalValue(parsed.flags, "--request-file"),
   );
+  const runtimeMode = selectRuntimeMode(parsed.flags);
   const sourceValue = optionalValue(parsed.flags, "--source") ?? "local";
   if (sourceValue !== "local" && sourceValue !== "fixture") {
     throw new CliUsageError('Invalid --source: expected "local" or "fixture"');
@@ -267,9 +367,15 @@ async function runStart(argv: readonly string[], io: CliIO, context: CliContext)
     repository,
   };
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  const runtime: AgentRuntime =
+    runtimeMode === "live"
+      ? loadLiveRuntime(parsed.flags, context)
+      : loadScriptedRuntime(requiredValue(parsed.flags, "--script"));
+  const liveOptions = runtimeMode === "live" ? liveHarnessOptions(parsed.flags) : {};
   const harness = new SessionHarness({
     store,
-    runtime: loadScriptedRuntime(scriptPath),
+    runtime,
+    ...liveOptions,
   });
   const session = await harness.start(request);
   printSession(io, session, booleanFlag(parsed.flags, "--json"));
@@ -281,14 +387,32 @@ async function runRespond(
   io: CliIO,
   context: CliContext,
 ): Promise<number> {
-  const parsed = parseArgv(argv, ["--message", "--script", "--state-dir"], ["--json"]);
+  const parsed = parseArgv(
+    argv,
+    [
+      "--message",
+      "--script",
+      "--env-config",
+      "--workspace-parent",
+      "--model-provider",
+      "--model-id",
+      "--state-dir",
+    ],
+    ["--json", "--live", "--allow-write"],
+  );
   const sessionId = singlePositional(parsed.positionals, "session id");
   const message = requiredValue(parsed.flags, "--message");
-  const scriptPath = requiredValue(parsed.flags, "--script");
+  const runtimeMode = selectRuntimeMode(parsed.flags);
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  const runtime: AgentRuntime =
+    runtimeMode === "live"
+      ? loadLiveRuntime(parsed.flags, context)
+      : loadScriptedRuntime(requiredValue(parsed.flags, "--script"));
+  const liveOptions = runtimeMode === "live" ? liveHarnessOptions(parsed.flags) : {};
   const harness = new SessionHarness({
     store,
-    runtime: loadScriptedRuntime(scriptPath),
+    runtime,
+    ...liveOptions,
   });
   const session = await harness.respond(sessionId, message);
   printSession(io, session, booleanFlag(parsed.flags, "--json"));
@@ -331,8 +455,9 @@ function runStop(argv: readonly string[], io: CliIO, context: CliContext): numbe
 /**
  * Runs the Smith command-line interface and returns the process exit code.
  *
- * P0.2 provides a local free-form request runner backed by a scripted runtime
- * double, durable session state and run/respond/status/list/stop commands.
+ * Supports local free-form dry-run sessions with either the deterministic
+ * scripted runtime double or the live Foundry runtime, durable session state
+ * and run/respond/status/list/stop commands.
  */
 export async function runCli(
   argv: readonly string[],
@@ -374,7 +499,11 @@ export async function runCli(
       io.stderr(`${error.message}\nRun "smith --help" for usage.\n`);
       return 1;
     }
-    if (error instanceof SessionError) {
+    if (
+      error instanceof SessionError ||
+      error instanceof EnvironmentError ||
+      error instanceof RuntimeAdapterError
+    ) {
       io.stderr(`Error: ${error.message}\n`);
       return 1;
     }
