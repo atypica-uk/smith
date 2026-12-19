@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
+import { MAX_STEERING_MESSAGE_CHARS } from "../actions/schemas.js";
 import { sliceCodePoints } from "../environment/text.js";
 import { SessionError } from "../session/errors.js";
 import { assertStateDirOutsideRepository } from "../session/store.js";
 import type { SessionHarness } from "../session/harness.js";
 import {
-  MAX_REQUEST_CHARS,
   RequestRecordSchema,
   type RequestMetadata,
   type SessionRecord,
@@ -125,7 +125,9 @@ export function formatGitHubEventMessage(event: GitHubIncomingEvent): string {
     "",
     event.text,
   ].join("\n");
-  return sliceCodePoints(lines, MAX_REQUEST_CHARS);
+  if (lines.length <= MAX_STEERING_MESSAGE_CHARS) return lines;
+  const marker = "\n[truncated]";
+  return `${sliceCodePoints(lines, MAX_STEERING_MESSAGE_CHARS - marker.length)}${marker}`;
 }
 
 function validatePolicyList(
@@ -145,7 +147,10 @@ function escapeRegExp(value: string): string {
 
 function eventMentionsHandle(event: GitHubIncomingEvent, handle: string): boolean {
   const text = `${event.title ?? ""}\n${event.text}`;
-  return new RegExp(`@${escapeRegExp(handle)}(?![A-Za-z0-9-])`, "i").test(text);
+  return new RegExp(
+    `(?<![A-Za-z0-9_.-])@${escapeRegExp(handle)}(?![A-Za-z0-9_.\\[\\]-])`,
+    "i",
+  ).test(text);
 }
 
 function validatePolicy(policy: GitHubEventPolicy): {

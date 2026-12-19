@@ -12,6 +12,7 @@ import {
   formatGitHubEventMessage,
   GITHUB_CONTEXT_LIMITS,
   GITHUB_READ_TIMEOUT_MS,
+  HostActionCoordinator,
   GitHubContextFixtureSchema,
   GitHubContextProvider,
   GitHubError,
@@ -101,6 +102,20 @@ function rawEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function hostActionEnvelope() {
+  return {
+    message: "Requesting host action.",
+    actionRequests: [
+      {
+        kind: "host_action",
+        action: "fixture.write",
+        summary: "Write via host.",
+        payload: { text: "hello" },
+      },
+    ],
+  };
+}
+
 function policy(repo: string, overrides: Partial<GitHubEventPolicy> = {}): GitHubEventPolicy {
   return {
     allowedRepositories: ["atypica/smith"],
@@ -119,6 +134,7 @@ function makeRouter(
     policy?: GitHubEventPolicy;
     maxTurns?: number;
     maxRepairAttempts?: number;
+    hostActions?: HostActionCoordinator;
   } = {},
 ) {
   const stateDir = options.stateDir ?? tempDir("smith-github-state-");
@@ -130,6 +146,7 @@ function makeRouter(
     ...(options.maxRepairAttempts === undefined
       ? {}
       : { maxRepairAttempts: options.maxRepairAttempts }),
+    ...(options.hostActions === undefined ? {} : { hostActions: options.hostActions }),
   });
   const router = new GitHubEventRouter({
     harness,
@@ -594,16 +611,18 @@ describe("GitHub event routing and continuation", () => {
       ),
       "EVENT_DENIED",
     );
-    await expectGitHubError(
-      router.handleEvent(
-        rawEvent({
-          event: "mention",
-          action: "created",
-          body: "@smith-bot-extra not the configured handle",
-        }),
-      ),
-      "EVENT_DENIED",
-    );
+    for (const body of [
+      "@smith-bot-extra not the configured handle",
+      "@smith-bot_evil not the configured handle",
+      "@smith-bot.evil not the configured handle",
+      "@smith-bot[bot] not the configured handle",
+      "mail foo@smith-bot is not a mention",
+    ]) {
+      await expectGitHubError(
+        router.handleEvent(rawEvent({ event: "mention", action: "created", body })),
+        "EVENT_DENIED",
+      );
+    }
     expect(runtime.calls).toEqual([]);
     expect(store.list()).toEqual([]);
 
@@ -678,6 +697,89 @@ describe("GitHub event routing and continuation", () => {
         }),
       "INVALID_GITHUB_POLICY",
     );
+  });
+
+  it("clips long bounded event messages to the steering limit for continuation", async () => {
+    const repo = fixtureRepo();
+    const runtime = new ScriptedRuntime([
+      { message: "Initial answer." },
+      { message: "Continued after long comment." },
+    ]);
+    const { router } = makeRouter(runtime, repo);
+    const first = await router.handleEvent(rawEvent({ body: "a".repeat(5_000) }));
+    expect(first.session.status).toBe("done");
+    expect(runtime.calls[0]?.userMessage.length).toBeLessThanOrEqual(4_000);
+    expect(runtime.calls[0]?.userMessage).toContain("[truncated]");
+    const continued = await router.handleEvent(
+      rawEvent({
+        deliveryId: "delivery-long",
+        event: "issue_comment",
+        action: "created",
+        commentId: "long-1",
+        body: "b".repeat(5_000),
+      }),
+    );
+    expect(continued.action).toBe("continued");
+    expect(continued.session.status).toBe("done");
+    expect(runtime.calls).toHaveLength(2);
+    expect(runtime.calls[1]?.userMessage.length).toBeLessThanOrEqual(4_000);
+    expect(runtime.calls[1]?.userMessage).toContain("[truncated]");
+    expect(continued.session.messages.at(-2)?.text.length).toBeLessThanOrEqual(4_000);
+  });
+
+  it("queues waiting_for_approval events and resumes blocked sessions through steering", async () => {
+    const repo = fixtureRepo();
+    const approvalRuntime = new ScriptedRuntime([
+      hostActionEnvelope(),
+      { message: "Queued steering ran after approval." },
+    ]);
+    const approvalCoordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.write"], approvalRequired: true },
+    });
+    const approval = makeRouter(approvalRuntime, repo, {
+      hostActions: approvalCoordinator,
+    });
+    const waiting = await approval.router.handleEvent(rawEvent());
+    expect(waiting.session.status).toBe("waiting_for_approval");
+    const queued = await approval.router.handleEvent(
+      rawEvent({
+        deliveryId: "delivery-waiting-comment",
+        event: "issue_comment",
+        action: "created",
+        commentId: "600",
+        body: "Queue an instruction while waiting for approval.",
+      }),
+    );
+    expect(queued.action).toBe("steered");
+    expect(queued.session.status).toBe("waiting_for_approval");
+    expect(queued.session.steeringQueue).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("waiting for approval") }),
+    ]);
+    expect(approvalRuntime.calls).toHaveLength(1);
+
+    const blockedRuntime = new ScriptedRuntime([
+      hostActionEnvelope(),
+      { message: "Resumed after the denied host action." },
+    ]);
+    const blocked = makeRouter(blockedRuntime, repo, {
+      hostActions: new HostActionCoordinator(),
+    });
+    const blockedResult = await blocked.router.handleEvent(rawEvent());
+    expect(blockedResult.session.status).toBe("blocked");
+    expect(blockedResult.session.error?.code).toBe("HOST_ACTION_DENIED");
+    const resumed = await blocked.router.handleEvent(
+      rawEvent({
+        deliveryId: "delivery-blocked-comment",
+        event: "issue_comment",
+        action: "created",
+        commentId: "601",
+        body: "Try a different approach instead.",
+      }),
+    );
+    expect(resumed.action).toBe("steered");
+    expect(resumed.session.status).toBe("done");
+    expect(blockedRuntime.calls).toHaveLength(2);
+    expect(blockedRuntime.calls[1]?.userMessage).toContain("different approach");
   });
 
   it("fails closed when a new thread has no host repository mapping but still allows mapped continuation", async () => {
@@ -967,6 +1069,35 @@ describe("GitHub read-only context provider and fixture adapter", () => {
     expect(GITHUB_CONTEXT_LIMITS.maxOutputChars).toBe(12_000);
   });
 
+  it("respects maxOutputChars even with long repository and ref attributes", async () => {
+    const longRepository = `${"o".repeat(90)}/${"r".repeat(90)}`;
+    const longRef = `feature/${"a".repeat(190)}`;
+    const fixture = {
+      version: 1 as const,
+      refs: [
+        {
+          repository: longRepository,
+          ref: longRef,
+          sha: "abcdef1234567890abcdef1234567890abcdef12",
+          message: "Commit message",
+        },
+      ],
+    };
+    const provider = new GitHubContextProvider({
+      adapter: new GitHubFixtureContextAdapter(fixture),
+      allowedRepositories: [longRepository],
+      maxOutputChars: 512,
+    });
+    const result = await provider.readRepoRef({
+      repository: longRepository,
+      ref: longRef,
+    });
+    expect(result.truncated).toBe(true);
+    expect(result.content.length).toBeLessThanOrEqual(512);
+    expect(result.content.startsWith('<github_context kind="repo_ref"')).toBe(true);
+    expect(result.content.endsWith("</github_context>")).toBe(true);
+  });
+
   it("rejects mismatched or malformed adapter responses fail-closed", async () => {
     const base = new GitHubFixtureContextAdapter(contextFixture);
     const adapter = {
@@ -1219,6 +1350,50 @@ describe("GitHub HTTP read-only context adapter", () => {
       "GITHUB_CONTEXT_UNAVAILABLE",
     );
     expect(failure.message).not.toContain(token);
+  });
+
+  it("redacts tokens echoed in comment identifiers and rejects tokens echoed in commit SHAs", async () => {
+    const commentToken = "ghp_comment-id-secret-789";
+    const commentAdapter = new GitHubHttpContextAdapter({
+      token: commentToken,
+      fetch: async () =>
+        new Response(
+          JSON.stringify([
+            {
+              id: commentToken,
+              user: { login: "alice" },
+              body: "Comment body",
+              created_at: "2026-12-19T12:00:00.000Z",
+            },
+          ]),
+          { status: 200 },
+        ),
+    });
+    const comments = await commentAdapter.listComments({
+      repository: "atypica/smith",
+      number: 12,
+      limit: 5,
+    });
+    expect(JSON.stringify(comments)).not.toContain(commentToken);
+    expect(comments.comments[0]?.id).toBe("comment-REDACTED");
+
+    const hexToken = "deadbeefdeadbeefdeadbeef";
+    const shaAdapter = new GitHubHttpContextAdapter({
+      token: hexToken,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            sha: hexToken.toUpperCase(),
+            commit: { message: "Commit message" },
+          }),
+          { status: 200 },
+        ),
+    });
+    const failure = await expectGitHubError(
+      shaAdapter.getRepoRef({ repository: "atypica/smith", ref: "main" }),
+      "INVALID_GITHUB_RESPONSE",
+    );
+    expect(failure.message).not.toContain(hexToken);
   });
 
   it("fails closed on HTTP status, oversized, invalid JSON, malformed payloads and misconfiguration", async () => {

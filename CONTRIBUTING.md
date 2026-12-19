@@ -504,10 +504,15 @@ events fail closed with `INVALID_GITHUB_EVENT`.
 
 `GitHubEventRouter` takes a `SessionHarness` and host-owned `GitHubEventPolicy`:
 `allowedRepositories`, `allowedActors`, optional `mentionHandles` (required for
-`mention` events and matched as an exact `@handle` audience), an optional
-`authorize(event)` hook and optional `resolveRepository(repository)` mapping a
-GitHub repo to a trusted local checkout path. Allowlists default to empty, so
-unconfigured policy denies everything. Unauthorized actors, out-of-allowlist
+`mention` events and matched as an exact `@handle` audience with login/word
+boundaries), an optional `authorize(event)` hook and
+`resolveRepository(repository)` mapping a GitHub repo to a trusted local
+checkout path. Allowlists default to empty, so unconfigured policy denies
+everything. `resolveRepository` is required whenever a new session must start
+for an unmapped/failed/stopped thread; it may be omitted only when the host
+guarantees every accepted event already has a valid thread mapping. When
+provided it is called before state mutation and the state directory is checked
+outside the resolved repository. Unauthorized actors, out-of-allowlist
 repositories, non-addressed mentions, hook failures and missing mappings fail
 closed with `EVENT_DENIED` before any model call or session mutation. Delivery
 ids and thread mappings are durable in `<state-dir>/github/state.json` under
@@ -520,7 +525,10 @@ reusing a delivery id with different content fails with
 fails with `EVENT_STATE_FULL` and corrupt state fails with
 `EVENT_STATE_CORRUPT`.
 
-Routing follows the same session rather than fixed event pipelines:
+Routing follows the same session rather than fixed event pipelines. Event
+messages are framed with the 4,000-character steering limit (the tightest
+delivery bound) and clipped with `[truncated]` so any valid bounded event can
+be started, answered or steered safely:
 
 - a thread with no active mapping starts a new durable session with source
   `github`, bounded `github.*` metadata and the event text framed as untrusted
@@ -552,8 +560,9 @@ and dry runs. `GitHubHttpContextAdapter` is the opt-in live read-only adapter:
 it requires HTTPS, sends host-held credentials only in the request
 `Authorization` header (never prompts, tool input, outputs or errors), bounds
 each response and timeout, supports mocked `fetch` in offline tests and
-redacts the host token from fetched text and normalized errors. It has no write
-methods. Real-network live reads are never part of `mise run test`/CI; hosts
+redacts the host token from fetched text, identifiers, commit fields and
+normalized errors (failing closed if a token appears in a hash-like commit
+SHA). It has no write methods. Real-network live reads are never part of `mise run test`/CI; hosts
 that opt in wire a token source and allowlist explicitly:
 
 ```ts
