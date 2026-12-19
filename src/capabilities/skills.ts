@@ -216,7 +216,6 @@ function resolveBuiltinSkillsRoot(): string {
   const candidates = [
     path.resolve(directory, "../skills"),
     path.resolve(directory, "../../skills"),
-    path.resolve(directory, "../../../skills"),
   ];
   for (const candidate of candidates) {
     if (looksLikeSkillsRoot(candidate)) return candidate;

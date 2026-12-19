@@ -140,6 +140,9 @@ function resolveConfinedPath(
   if (!isInsideAllowed(inputPath)) {
     throw new CapabilityError("PATH_DENIED", "Path must be relative and stay inside the workspace");
   }
+  if (inputPath.split(/[\\/]/).some((part) => part.toLowerCase() === ".git")) {
+    throw new CapabilityError("PATH_DENIED", "Repository metadata is not accessible");
+  }
   const candidate = path.resolve(root, inputPath);
   if (!isInsideDirectory(root, candidate)) {
     throw new CapabilityError("PATH_DENIED", "Path escapes the workspace");
@@ -188,6 +191,19 @@ function displayRelative(root: string, absolute: string): string {
   return path.relative(root, absolute).split(path.sep).join("/");
 }
 
+function decodeTextPrefix(buffer: Buffer, truncated: boolean): string {
+  if (!truncated) return buffer.toString("utf8");
+  let end = buffer.length;
+  while (end > 0) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, end));
+    } catch {
+      end -= 1;
+    }
+  }
+  return "";
+}
+
 function readTextBounded(absolute: string, maxBytes: number): { text: string; truncated: boolean } {
   const stats = lstatSync(absolute);
   if (!stats.isFile()) {
@@ -198,14 +214,20 @@ function readTextBounded(absolute: string, maxBytes: number): { text: string; tr
   let fd: number | undefined;
   try {
     fd = openSync(absolute, "r");
-    const bytes = readSync(fd, buffer, 0, length, 0);
+    let bytesRead = 0;
+    while (bytesRead < length) {
+      const chunk = readSync(fd, buffer, bytesRead, length - bytesRead, bytesRead);
+      if (chunk === 0) break;
+      bytesRead += chunk;
+    }
     closeSync(fd);
     fd = undefined;
-    const text = buffer.subarray(0, bytes).toString("utf8");
+    const truncated = stats.size > maxBytes;
+    const text = decodeTextPrefix(buffer.subarray(0, bytesRead), truncated);
     if (text.includes("\0")) {
       throw new CapabilityError("TOOL_EXECUTION_FAILED", "File appears to be binary");
     }
-    return { text, truncated: stats.size > maxBytes };
+    return { text, truncated };
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -373,7 +395,7 @@ export function createRepoToolProvider(): ToolProvider {
           const maxMatches = args.maxMatches ?? DEFAULT_GREP_MATCHES;
           const files: Array<{ absolute: string; relative: string }> = [];
           const targetStats = lstatSync(target.absolute);
-          let truncated = false;
+          let traversalTruncated = false;
           if (targetStats.isFile()) {
             files.push(target);
           } else if (targetStats.isDirectory()) {
@@ -393,7 +415,7 @@ export function createRepoToolProvider(): ToolProvider {
               },
             });
             if (tooManyFiles || walk.truncated) {
-              truncated = true;
+              traversalTruncated = true;
             }
           } else {
             throw new CapabilityError(
@@ -402,6 +424,7 @@ export function createRepoToolProvider(): ToolProvider {
             );
           }
           const matches: string[] = [];
+          let matchLimitReached = false;
           for (const file of files) {
             let stats: ReturnType<typeof lstatSync>;
             try {
@@ -423,13 +446,14 @@ export function createRepoToolProvider(): ToolProvider {
               const line = lines[index].replace(/\r$/, "");
               if (!matcher.test(line)) continue;
               if (matches.length >= maxMatches) {
-                truncated = true;
+                matchLimitReached = true;
                 break;
               }
               matches.push(`${file.relative}:${index + 1}: ${line}`);
             }
-            if (truncated) break;
+            if (matchLimitReached) break;
           }
+          const truncated = traversalTruncated || matchLimitReached;
           return truncated
             ? { content: matches.join("\n"), truncated: true }
             : { content: matches.join("\n") };

@@ -19,6 +19,13 @@ import {
   createBuiltinSkillRegistry,
   createBuiltinToolRegistry,
   defineTool,
+  MAX_EDIT_TEXT_CHARS,
+  MAX_READ_FILE_BYTES,
+  MAX_READ_LINES,
+  MAX_TOOLS,
+  MAX_TOOL_INPUT_BYTES,
+  MAX_TOOL_PROVIDERS,
+  MAX_WRITE_CONTENT_CHARS,
   ToolRegistry,
   validateCapabilityPolicy,
 } from "../src/index.js";
@@ -182,6 +189,80 @@ describe("ToolRegistry", () => {
     expect(registry.has("would_be_valid")).toBe(false);
     expect(registry.has("first_tool")).toBe(true);
   });
+
+  it("enforces provider/tool count limits and input size limits", async () => {
+    const providerLimited = new ToolRegistry();
+    for (let index = 0; index < MAX_TOOL_PROVIDERS; index += 1) {
+      providerLimited.registerProvider({
+        id: `provider-${index}`,
+        tools: [customTool(`provider_tool_${index}`)],
+      });
+    }
+    expectCapabilityError(
+      () =>
+        providerLimited.registerProvider({
+          id: "provider-overflow",
+          tools: [customTool("overflow_tool")],
+        }),
+      "INVALID_TOOL_PROVIDER",
+    );
+
+    const toolLimited = new ToolRegistry([
+      {
+        id: "bulk",
+        tools: Array.from({ length: MAX_TOOLS }, (_, index) => customTool(`bulk_tool_${index}`)),
+      },
+    ]);
+    expectCapabilityError(
+      () =>
+        toolLimited.registerProvider({
+          id: "overflow",
+          tools: [customTool("bulk_tool_overflow")],
+        }),
+      "INVALID_TOOL_PROVIDER",
+    );
+
+    const active = scope(workspace({ "small.txt": "ok\n" }), {
+      policy: { allowWrite: true },
+    });
+    const events: CapabilityAuditEvent[] = [];
+    const audited = scope(workspace({ "small.txt": "ok\n" }), {
+      audit: (event) => events.push(event),
+    });
+    await expectAsyncCapabilityError(
+      audited.executeTool("read", { path: "x".repeat(MAX_TOOL_INPUT_BYTES + 1) }),
+      "INVALID_TOOL_INPUT",
+    );
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: "tool_call",
+        name: "read",
+        status: "error",
+        errorCode: "INVALID_TOOL_INPUT",
+        inputBytes: expect.any(Number),
+      }),
+    ]);
+    expect(events[0].inputBytes ?? 0).toBeGreaterThan(MAX_TOOL_INPUT_BYTES);
+    await expectAsyncCapabilityError(
+      active.executeTool("read", { path: "small.txt", limit: MAX_READ_LINES + 1 }),
+      "INVALID_TOOL_INPUT",
+    );
+    await expectAsyncCapabilityError(
+      active.executeTool("write", {
+        path: "small.txt",
+        content: "x".repeat(MAX_WRITE_CONTENT_CHARS + 1),
+      }),
+      "INVALID_TOOL_INPUT",
+    );
+    await expectAsyncCapabilityError(
+      active.executeTool("edit", {
+        path: "small.txt",
+        oldText: "x".repeat(MAX_EDIT_TEXT_CHARS + 1),
+        newText: "y",
+      }),
+      "INVALID_TOOL_INPUT",
+    );
+  });
 });
 
 describe("built-in repo tools", () => {
@@ -288,7 +369,11 @@ describe("built-in repo tools", () => {
   });
 
   it("confines paths and rejects symlink escapes", async () => {
-    const root = workspace({ "inside.txt": "inside\n", "dir/file.txt": "file\n" });
+    const root = workspace({
+      "inside.txt": "inside\n",
+      "dir/file.txt": "file\n",
+      ".git/config": "[core]\n",
+    });
     const outside = tempDir("smith-outside-");
     writeFileSync(path.join(outside, "outside.txt"), "outside\n");
     symlinkSync(path.join(outside, "outside.txt"), path.join(root, "link-file"));
@@ -306,9 +391,14 @@ describe("built-in repo tools", () => {
       active.executeTool("glob", { pattern: "../*" }),
       active.executeTool("glob", { pattern: "/tmp/*" }),
       active.executeTool("grep", { pattern: "outside", path: "link-dir" }),
+      active.executeTool("read", { path: ".git/config" }),
+      active.executeTool("edit", { path: ".git/config", oldText: "core", newText: "x" }),
+      active.executeTool("write", { path: ".git/new", content: "x" }),
     ]) {
       await expectAsyncCapabilityError(action, "PATH_DENIED");
     }
+    expect((await active.executeTool("glob", { pattern: "**/*" })).content).not.toContain(".git/");
+    expect((await active.executeTool("grep", { pattern: "core" })).content).not.toContain(".git/");
     expect(readFileSync(path.join(outside, "outside.txt"), "utf8")).toBe("outside\n");
     expect(existsSync(path.join(outside, "created.txt"))).toBe(false);
     await expectAsyncCapabilityError(
@@ -325,6 +415,33 @@ describe("built-in repo tools", () => {
       "INVALID_TOOL_INPUT",
     );
     await expectAsyncCapabilityError(active.executeTool("missing_tool", {}), "TOOL_NOT_FOUND");
+  });
+
+  it("handles UTF-8 read truncation boundaries and bounded grep traversal", async () => {
+    const root = workspace({
+      "boundary.txt": `${"a".repeat(MAX_READ_FILE_BYTES - 2)}\né\n`,
+    });
+    const active = scope(root);
+    const boundary = await active.executeTool("read", {
+      path: "boundary.txt",
+      offset: 2,
+      limit: 1,
+    });
+    expect(boundary.truncated).toBe(true);
+    expect(boundary.content).toBe("");
+    expect(boundary.content).not.toContain("\uFFFD");
+
+    const many = workspace();
+    for (let index = 0; index < 2_001; index += 1) {
+      writeFileSync(
+        path.join(many, `file-${String(index).padStart(5, "0")}.txt`),
+        "match\n",
+        "utf8",
+      );
+    }
+    const grep = await scope(many).executeTool("grep", { pattern: "match", maxMatches: 5 });
+    expect(grep.truncated).toBe(true);
+    expect(grep.content.split("\n")).toHaveLength(5);
   });
 
   it("requires a configured workspace root", async () => {
