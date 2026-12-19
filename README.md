@@ -7,20 +7,19 @@ feature requests, bug fixes, maintenance and exception/incident triage. The
 initial entry point is a GitHub issue; later phases add operational context
 from APM/observability tooling (New Relic, Honeybadger, Datadog, ...).
 
-**Status:** P0.4 repository environment and dry-run action harness. The CLI
-supports local dry-run `run`, `respond`, `status`, `list` and `stop` commands
-backed by a JSON scripted runtime double; durable sessions store bounded,
-strictly validated records under a private host state directory. Built-in
-markdown skills are discoverable/read on demand, and a host-owned tool registry
-exposes scoped, workspace-confined repository tools (`read`, `glob`, `grep`,
-`edit`, `write`) through per-session capability policy and audit hooks.
-Host-supplied environment configs prepare private disposable workspace copies
-(excluding source `.git`, with a clean Git baseline), run configured argv checks
-for `publish_change` requests, capture bounded diff/status evidence, record
-dry-run ready/blocked action results and feed bounded failure output back for a
-configured repair attempt. Real Foundry models/tools, live runner smoke and
-remote integrations arrive in later P0/later phases. See the collective parent
-issue for fundamentals, milestones and linked work across Foundry, Assay,
+**Status:** P0.5 flexible dry-run P0 vertical slice wired to Foundry. The
+harness now includes a real `FoundryAgentRuntime` (model policy/budget config,
+custom Smith tools plus skill loading via Code Mode, bounded prompt/history,
+structured turn envelopes) alongside the deterministic scripted runtime double
+used in offline tests. The CLI supports local dry-run `run`, `respond`,
+`status`, `list` and `stop` commands; durable sessions store bounded, strictly
+validated records under a private host state directory. Built-in markdown
+skills, a host-owned workspace-confined tool registry, capability policy/audit,
+disposable fixture workspaces, configured checks, diff capture, dry-run action
+results and bounded repair feedback are in place. An opt-in live smoke exercises
+a real local/remote model locally with no GitHub/APM writes. P0.6 evaluation
+seeding and later remote integrations remain. See the collective parent issue
+for fundamentals, milestones and linked work across Foundry, Assay,
 foundry-plugins and Smith:
 
 - [Smith fundamentals and collective roadmap](https://github.com/atypica-uk/smith/issues/1)
@@ -45,9 +44,13 @@ foundry-plugins and Smith:
 
 Setup, checks and contribution flow are documented in
 [CONTRIBUTING.md](CONTRIBUTING.md). Offline checks run with `mise run check`;
-no models, credentials or network access are required. The P0.2 CLI uses a
-JSON scripted turn fixture for the runtime double; see
+no models, credentials or network access are required. The CLI uses a JSON
+scripted turn fixture for the offline runtime double; see
 [CONTRIBUTING.md](CONTRIBUTING.md#cli-p02) for commands and the fixture format.
+The opt-in real-model smoke is `SMITH_LIVE=1 mise run live-smoke` (see
+[CONTRIBUTING.md](CONTRIBUTING.md) and `.env.example`). P0 implementation
+evidence is recorded in the dated
+[P0 outcome record](docs/superpowers/specs/2026-12-19-smith-p0-outcome.md).
 
 Contributions and agent changes follow [AGENTS.md](AGENTS.md) (small phased PRs,
 independent review and tracked follow-ups); known gaps live in

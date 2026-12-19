@@ -19,7 +19,7 @@ import {
   disposeWorkspace,
   prepareWorkspace,
 } from "../environment/workspace.js";
-import { SessionError } from "./errors.js";
+import { RuntimeAdapterError, SessionError } from "./errors.js";
 import {
   DEFAULT_MAX_TURNS,
   formatSchemaIssues,
@@ -414,6 +414,7 @@ export class SessionHarness {
     const input: SessionTurnInput = {
       sessionId: session.id,
       repository: session.repository,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
       turn: session.turnCount,
       source: session.source,
       ...(session.metadata === undefined ? {} : { metadata: structuredClone(session.metadata) }),
@@ -429,7 +430,11 @@ export class SessionHarness {
     let raw: unknown;
     try {
       raw = await this.runtime.runTurn(input, capabilities);
-    } catch {
+    } catch (error) {
+      if (error instanceof RuntimeAdapterError) {
+        this.failSession(session.id, error.code, error.message);
+        throw new SessionError("RUNTIME_ERROR", error.message);
+      }
       const message = "Agent runtime failed";
       this.failSession(session.id, "RUNTIME_ERROR", message);
       throw new SessionError("RUNTIME_ERROR", message);

@@ -28,3 +28,7 @@ run = "node scripts/check-docs.mjs"
 
 [tasks.check]
 run = "pnpm run check"
+
+[tasks.live-smoke]
+run = "pnpm exec tsup && node --env-file-if-exists=.env scripts/live-smoke.mjs"
+description = "Opt-in live model smoke (set SMITH_LIVE=1; local Ollama by default)"

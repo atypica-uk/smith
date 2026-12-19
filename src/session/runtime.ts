@@ -7,6 +7,7 @@ import type { RequestMetadata, RequestSource, SessionMessage } from "./schemas.j
 export interface SessionTurnInput {
   sessionId: string;
   repository: string;
+  workspaceRoot?: string;
   turn: number;
   source: RequestSource;
   metadata?: RequestMetadata;

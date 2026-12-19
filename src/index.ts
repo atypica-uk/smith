@@ -1,4 +1,41 @@
 export {
+  FoundryAgentRuntime,
+  type FoundryAgentRuntimeOptions,
+  type FoundryEngine,
+  type FoundryEngineFactory,
+} from "./foundry/adapter.js";
+export {
+  type BuildFoundryTurnOptions,
+  buildFoundryCapabilitySet,
+  buildFoundrySystemPrompt,
+  buildFoundryTurnConfig,
+  buildFoundryTurnPrompt,
+  type FoundryTurnConfig,
+  MAX_FOUNDRY_HISTORY_CHARS,
+  MAX_FOUNDRY_HISTORY_MESSAGES,
+  MAX_FOUNDRY_MESSAGE_CHARS,
+  MAX_FOUNDRY_OUTPUT_REPAIRS,
+  MAX_FOUNDRY_PROMPT_CHARS,
+  MAX_FOUNDRY_SYSTEM_CHARS,
+  SMITH_FOUNDRY_AGENT_ID,
+} from "./foundry/config.js";
+export { FoundryAdapterError, type FoundryAdapterErrorCode } from "./foundry/errors.js";
+export {
+  DEFAULT_SMITH_MAX_TURNS,
+  DEFAULT_SMITH_MODEL_ID,
+  DEFAULT_SMITH_MODEL_PROVIDER,
+  type FoundryBudgetOptions,
+  type FoundryModelOptions,
+  MAX_SMITH_MAX_COST_USD,
+  MAX_SMITH_MAX_DURATION_MS,
+  MAX_SMITH_MAX_TOKENS,
+  MAX_SMITH_MAX_TURNS,
+  type ResolvedFoundryModelConfig,
+  resolveFoundryBudget,
+  resolveFoundryModelConfig,
+  resolveFoundryModelSets,
+} from "./foundry/model.js";
+export {
   type EvaluatePublishOptions,
   evaluatePublishChecks,
   MAX_REPAIR_FEEDBACK_CHARS,
@@ -106,7 +143,11 @@ export {
   ToolScopeSchema,
 } from "./capabilities/tools.js";
 export { type CliContext, type CliIO, runCli } from "./cli/run.js";
-export { SessionError, type SessionErrorCode } from "./session/errors.js";
+export {
+  RuntimeAdapterError,
+  SessionError,
+  type SessionErrorCode,
+} from "./session/errors.js";
 export {
   type SessionCapabilityOptions,
   type SessionEnvironmentOptions,
