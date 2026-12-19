@@ -525,7 +525,9 @@ async function runSteer(argv: readonly string[], io: CliIO, context: CliContext)
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
   const current = store.load(sessionId);
   if (
-    (current.status === "waiting_for_answer" || current.status === "blocked") &&
+    (current.status === "waiting_for_answer" ||
+      current.status === "blocked" ||
+      current.status === "done") &&
     !selected.configured
   ) {
     throw new CliUsageError("Specify --live or --script to resume steering for this session");
