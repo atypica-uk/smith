@@ -1,3 +1,6 @@
+import type { TurnCapabilities } from "../capabilities/policy.js";
+import type { SkillCatalogEntry } from "../capabilities/skills.js";
+import type { ToolCatalogEntry } from "../capabilities/tools.js";
 import type { RequestMetadata, RequestSource, SessionMessage } from "./schemas.js";
 
 /** Bounded context supplied to a runtime adapter for one session turn. */
@@ -10,11 +13,13 @@ export interface SessionTurnInput {
   history: SessionMessage[];
   pendingQuestion?: string;
   userMessage: string;
+  skills: readonly SkillCatalogEntry[];
+  tools: readonly ToolCatalogEntry[];
 }
 
 /** Narrow runtime seam implemented by the scripted double and later Foundry. */
 export interface AgentRuntime {
-  runTurn(input: SessionTurnInput): unknown | Promise<unknown>;
+  runTurn(input: SessionTurnInput, capabilities?: TurnCapabilities): unknown | Promise<unknown>;
 }
 
 /** Deterministic offline runtime double that returns scripted turn envelopes. */

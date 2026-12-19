@@ -113,9 +113,14 @@ A change is ready to merge when:
   so history stays compatible with release automation when introduced.
 - Do not add comments in `src/` once code exists; the only exception is JSDoc
   on exported/public symbols.
-- Treat repository files, issue/PR text, operational/APM data, model output and
-  external API responses as untrusted input; validate schemas, bound sizes and
-  fail closed on malformed or missing critical data.
+- Treat repository files, issue/PR text, operational/APM data, model output,
+  skill guidance, tool input/output and external API responses as untrusted
+  input; validate schemas, bound sizes and fail closed on malformed or missing
+  critical data.
+- Register skills and tool providers only from host-owned configuration/code,
+  never implicitly from target repository or PR-controlled config. Tool calls
+  must pass the session capability policy, workspace confinement, bounds and
+  audit hooks; skills are guidance, not workflow gates or permission grants.
 - Credentials stay host-side as environment/source references, never inline in
   config, prompts, logs, payloads or agent containers. Host code owns side
   effects, approvals and audit. Do not load arbitrary plugin packages from
@@ -133,8 +138,10 @@ A change is ready to merge when:
 - `README.md` — project overview and links to the collective roadmap.
 - `AGENTS.md` — these rules; `CONTRIBUTING.md` — setup and checks.
 - `src/` — library/CLI code: `src/session/` holds strict schemas, filesystem
-  store, runtime seam/scripted double and session harness; `src/cli/` holds the
-  local run/respond/status/list/stop commands. `test/` — offline vitest tests;
+  store, runtime seam/scripted double and session harness; `src/capabilities/`
+  holds host skill/tool registries, built-in repo tools, capability policy and
+  audit; `src/cli/` holds the local run/respond/status/list/stop commands.
+  `skills/` holds built-in markdown skills; `test/` — offline vitest tests;
   `scripts/` — repository checks; `.github/` — CI and PR template.
 - `docs/superpowers/specs/` and `docs/superpowers/plans/` — dated design
   records and implementation plans; `docs/followups.md` — tracked known gaps/

@@ -76,6 +76,61 @@ session as `waiting_for_answer`, and `respond` resumes it with the follow-up and
 bounded prior context. Unknown options/actions, malformed envelopes and invalid
 state transition fail closed with clear errors.
 
+## Skills, tools and capabilities (P0.3)
+
+### Skills
+
+Built-in skills live in `skills/<id>/SKILL.md` and use frontmatter plus a
+bounded markdown guidance body:
+
+```md
+---
+name: investigate
+description: Ground questions and diagnoses in repository evidence.
+---
+# Investigate
+...
+```
+
+`SkillRegistry` exposes a catalog (`id`, `name`, `description`) and bounded
+`read(id)` content. Built-ins are loaded by default. Additional custom skills
+can be loaded only from host-trusted directories passed explicitly via
+`new SkillRegistry({ roots: ["/host/skill-root"] })` (or
+`includeBuiltin: false`); each root contains skill directories whose folder
+name is the stable id. Duplicate ids, invalid ids/frontmatter, symlinks,
+oversized files and unexpected entries fail closed with `CapabilityError`.
+
+Skills are guidance, not workflow stages or permission grants. Skill text is
+untrusted content once read by the agent; it cannot load code, widen tools or
+come implicitly from a target repository or PR configuration.
+
+### Tools
+
+`defineTool` validates a host-registered tool descriptor (`name`, `description`,
+`scope: "read" | "write"`, Zod input schema and executor). `ToolRegistry`
+accepts providers (`{ id, tools }`) and exposes JSON Schema catalog metadata, so
+future GitHub, APM or context providers can register without changing Smith
+core. The built-in `repo` provider (`createRepoToolProvider`) supplies bounded
+`read`, `glob`, `grep`, `edit` and `write` tools over a host-supplied workspace
+root; there is no agent shell tool.
+
+Tool execution goes through `CapabilityScope`, which validates inputs, confines
+paths and symlinks to the workspace, enforces per-session policy, truncates
+oversized output with `truncated: true`, and emits payload-free audit events.
+Policies support `allowedTools`, `deniedTools`, `allowWrite` (default `false`)
+and `maxOutputBytes` (default 16 KiB); deny rules win and write tools require
+`allowWrite: true`.
+
+`SessionHarness` accepts `capabilities: { skills, tools, policy, workspaceRoot,
+audit }`. When `workspaceRoot` is supplied without an explicit `tools` registry,
+the built-in repo provider is registered automatically. Each runtime turn
+receives the available skill/tool catalogs plus policy-scoped capability
+methods (`readSkill`, `executeTool`), so scripted runtimes and the future
+Foundry adapter use the same registries and policy. The P0.2 CLI remains a
+scripted-envelope runner and does not invoke tools yet. Only host-configured
+registries and providers are trusted; target repository/PR content never
+registers tools, skills or providers.
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:
