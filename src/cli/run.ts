@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import type { HostActionCoordinator } from "../actions/coordinator.js";
 import {
   loadEnvironmentConfig,
   MAX_COMMAND_CHARS,
@@ -33,6 +34,8 @@ export interface CliContext {
   homeDir?: string;
   /** Optional Foundry engine factory override for live CLI tests or host injection. */
   engineFactory?: FoundryEngineFactory;
+  /** Optional host-owned action coordinator for host_action approvals/tests. */
+  hostActions?: HostActionCoordinator;
 }
 
 const HELP_TEXT = `Smith — engineering task agent built on Foundry
@@ -41,6 +44,9 @@ Usage:
   smith [options]
   smith run --repo <path> (--request <text> | --request-file <path>) (--script <file> | --live) [options]
   smith respond <session-id> --message <text> (--script <file> | --live) [options]
+  smith approve <session-id> --approval-id <id> [--actor <id>] [options]
+  smith deny <session-id> --approval-id <id> [--actor <id>] [options]
+  smith steer <session-id> --message <text> [--script <file> | --live] [options]
   smith status <session-id> [options]
   smith list [options]
   smith stop <session-id> [options]
@@ -48,6 +54,9 @@ Usage:
 Commands:
   run       Start a local dry-run session from a free-form request
   respond   Answer a pending question in a waiting session
+  approve   Approve a pending host action
+  deny      Deny a pending host action
+  steer     Queue or deliver steering to a session
   status    Show a session summary
   list      List sessions in the state directory
   stop      Stop a waiting or running session
@@ -58,9 +67,11 @@ Options:
   --repo <path>           Local repository path (run)
   --request <text>        Free-form request text (run)
   --request-file <path>   Read free-form request text from a file (run)
-  --message <text>        Follow-up answer text (respond)
-  --script <path>         JSON array of scripted runtime turn envelopes (run/respond)
-  --live                  Use the real Foundry runtime (run/respond)
+  --message <text>        Follow-up answer or steering text (respond/steer)
+  --approval-id <id>      Pending approval id (approve/deny)
+  --actor <id>            Host actor identity for approval decisions (default host)
+  --script <path>         JSON array of scripted turns (run/respond/steer/approve/deny)
+  --live                  Use the real Foundry runtime (run/respond/steer/approve/deny)
   --env-config <path>     Host-supplied environment config for live runs/checks
   --workspace-parent <dir> Parent directory for disposable live workspaces (run)
   --model-provider <id>   Model provider override for live mode (also SMITH_MODEL_PROVIDER)
@@ -246,6 +257,10 @@ function loadLiveRuntime(
   });
 }
 
+function hostActionOptions(context: CliContext): { hostActions?: HostActionCoordinator } {
+  return context.hostActions === undefined ? {} : { hostActions: context.hostActions };
+}
+
 function liveHarnessOptions(flags: Record<string, string | true>): {
   environment: { config: EnvironmentConfig; workspaceParentDir?: string };
   capabilities: { policy: { allowWrite: boolean } };
@@ -260,6 +275,33 @@ function liveHarnessOptions(flags: Record<string, string | true>): {
     capabilities: {
       policy: { allowWrite: booleanFlag(flags, "--allow-write") },
     },
+  };
+}
+
+function loadOptionalRuntime(
+  flags: Record<string, string | true>,
+  context: CliContext,
+): { runtime: AgentRuntime; liveOptions: Record<string, unknown>; configured: boolean } {
+  const live = booleanFlag(flags, "--live");
+  const script = optionalValue(flags, "--script");
+  if (live && script !== undefined) {
+    throw new CliUsageError("Specify at most one of --live or --script");
+  }
+  if (!live) {
+    const invalid = ["--env-config", "--model-provider", "--model-id", "--allow-write"].find(
+      (name) => flags[name] !== undefined,
+    );
+    if (invalid !== undefined) throw new CliUsageError(`Option ${invalid} requires --live`);
+  }
+  const runtime: AgentRuntime = live
+    ? loadLiveRuntime(flags, context)
+    : script !== undefined
+      ? loadScriptedRuntime(script)
+      : new ScriptedRuntime([]);
+  return {
+    runtime,
+    liveOptions: live ? liveHarnessOptions(flags) : {},
+    configured: live || script !== undefined,
   };
 }
 
@@ -308,6 +350,11 @@ function sessionSummary(session: SessionRecord): string {
   ];
   if (session.pendingQuestion !== undefined) {
     lines.push(`Question: ${session.pendingQuestion.text}`);
+  }
+  if (session.pendingApproval !== undefined) {
+    lines.push(
+      `Approval: ${session.pendingApproval.id} ${session.pendingApproval.action} - ${session.pendingApproval.summary}`,
+    );
   }
   if (session.actionRequests.length > 0) {
     lines.push(`Actions: ${session.actionRequests.length}`);
@@ -376,6 +423,7 @@ async function runStart(argv: readonly string[], io: CliIO, context: CliContext)
     store,
     runtime,
     ...liveOptions,
+    ...hostActionOptions(context),
   });
   const session = await harness.start(request);
   printSession(io, session, booleanFlag(parsed.flags, "--json"));
@@ -416,8 +464,79 @@ async function runRespond(
     store,
     runtime,
     ...liveOptions,
+    ...hostActionOptions(context),
   });
   const session = await harness.respond(sessionId, message);
+  printSession(io, session, booleanFlag(parsed.flags, "--json"));
+  return 0;
+}
+
+async function runApproval(
+  argv: readonly string[],
+  io: CliIO,
+  context: CliContext,
+  decision: "approved" | "denied",
+): Promise<number> {
+  const parsed = parseArgv(
+    argv,
+    [
+      "--approval-id",
+      "--actor",
+      "--script",
+      "--env-config",
+      "--model-provider",
+      "--model-id",
+      "--state-dir",
+    ],
+    ["--json", "--live", "--allow-write"],
+  );
+  const sessionId = singlePositional(parsed.positionals, "session id");
+  const approvalId = requiredValue(parsed.flags, "--approval-id");
+  const actor = optionalValue(parsed.flags, "--actor");
+  const selected = loadOptionalRuntime(parsed.flags, context);
+  const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  if (!selected.configured && store.load(sessionId).steeringQueue.length > 0) {
+    throw new CliUsageError("Specify --live or --script to continue queued steering");
+  }
+  const harness = new SessionHarness({
+    store,
+    runtime: selected.runtime,
+    ...selected.liveOptions,
+    ...hostActionOptions(context),
+  });
+  const options = actor === undefined ? {} : { actor };
+  const session =
+    decision === "approved"
+      ? await harness.approve(sessionId, approvalId, options)
+      : await harness.deny(sessionId, approvalId, options);
+  printSession(io, session, booleanFlag(parsed.flags, "--json"));
+  return 0;
+}
+
+async function runSteer(argv: readonly string[], io: CliIO, context: CliContext): Promise<number> {
+  const parsed = parseArgv(
+    argv,
+    ["--message", "--script", "--env-config", "--model-provider", "--model-id", "--state-dir"],
+    ["--json", "--live", "--allow-write"],
+  );
+  const sessionId = singlePositional(parsed.positionals, "session id");
+  const message = requiredValue(parsed.flags, "--message");
+  const selected = loadOptionalRuntime(parsed.flags, context);
+  const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  const current = store.load(sessionId);
+  if (
+    (current.status === "waiting_for_answer" || current.status === "blocked") &&
+    !selected.configured
+  ) {
+    throw new CliUsageError("Specify --live or --script to resume steering for this session");
+  }
+  const harness = new SessionHarness({
+    store,
+    runtime: selected.runtime,
+    ...selected.liveOptions,
+    ...hostActionOptions(context),
+  });
+  const session = await harness.steer(sessionId, message);
   printSession(io, session, booleanFlag(parsed.flags, "--json"));
   return 0;
 }
@@ -487,6 +606,12 @@ export async function runCli(
         return await runStart(rest, io, context);
       case "respond":
         return await runRespond(rest, io, context);
+      case "approve":
+        return await runApproval(rest, io, context, "approved");
+      case "deny":
+        return await runApproval(rest, io, context, "denied");
+      case "steer":
+        return await runSteer(rest, io, context);
       case "status":
         return runStatus(rest, io, context);
       case "list":

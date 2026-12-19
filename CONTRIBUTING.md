@@ -382,6 +382,95 @@ self-certified test success, secret leak) are documented in
 opt-in and separate from CI/default deterministic replay; the existing
 `SMITH_LIVE=1 mise run live-smoke` remains the live smoke.
 
+## Host actions, approvals and steering (P1.2)
+
+`SessionStore` records carry an optimistic `revision` (incremented on every
+update), a bounded `steeringQueue` (max 8 entries, 4,000 chars each), an optional
+`pendingApproval`, and an append-only `actionLedger` (max 32 entries). Writes
+take a private per-session lock and `updateIfRevision` rejects stale revisions
+with `STATE_CONFLICT`; a live lock file fails closed with `STATE_CONFLICT` while
+a stale lock (dead pid or malformed aged lock) is recovered under a separate
+recovery lock so two processes cannot both reclaim it. Concurrent `steer` calls
+while a turn is running
+are queued atomically, drained with CAS-protected turn-boundary commits and
+never overwrite the active turn's updates. Session
+statuses now include `waiting_for_approval` (requires `pendingApproval`) and
+`blocked` (host-side denial/failure; resumable via `steer`). Late runtime
+errors/invalid envelopes after `stop`, and auto-approved adapter completions
+after `stop`, preserve the stopped status (still recording any completed
+result/ledger entry) instead of overwriting it with `failed`/`done`.
+
+A runtime turn can request one generic host action (alone in `actionRequests`):
+
+```json
+{
+  "message": "Please perform the host action.",
+  "actionRequests": [
+    {
+      "kind": "host_action",
+      "action": "fixture.echo",
+      "summary": "Echo a bounded payload",
+      "payload": { "text": "hello" }
+    }
+  ]
+}
+```
+
+`HostActionCoordinator` is host-owned and fail-closed by default: configure
+`allowedActions`/`deniedActions`, an optional async `authorize(context)` hook,
+an optional `adapter`, and `dryRun` (default `true`). Payloads are bounded JSON
+objects (8 KiB, depth/node/key limits) and adapter outputs are bounded at 4 KiB.
+Only an approved action executes; dry-run never calls the adapter. Approval
+decisions are host operations:
+
+- policy/authorization denial records a safe `denied` result without an adapter
+  call and moves the session to `blocked` (`HOST_ACTION_DENIED`); `steer` can
+  resume it;
+- allowed actions pause as `waiting_for_approval` with a bounded
+  `pendingApproval`; `smith approve <session-id> --approval-id <id> [--actor <id>]`
+  re-checks authorization, executes once (dry-run or stub adapter), records a
+  `host_action` result/ledger entry and finalizes; `smith deny ...` records a
+  denied result without execution;
+- identical replay of the same `approvalID`/decision/actor is idempotent and
+  returns the existing session/result; conflicting decisions, stale/unknown
+  ids, mismatched actions or actors fail closed with `APPROVAL_CONFLICT`.
+  Approval replay lookup uses the bounded action-result history, so once an old
+  decision is evicted from that history a replay fails closed as
+  `APPROVAL_CONFLICT` rather than re-executing;
+- idempotency keys are SHA-256 over repository/session/action/canonical payload.
+  A repeated approved action with the same key replays the ledger result without
+  calling the adapter again; failed/dry-run entries and their original `dryRun`
+  flag are recorded too. An approved action appends an `in_flight` ledger entry
+  and a persisted claim before adapter execution; concurrent approve/deny
+  fail closed with `APPROVAL_CONFLICT` and `stop` fails closed with
+  `STATE_CONFLICT` while the claim is fresh. A claim older than 30 s is
+  recovered fail-closed (`APPROVAL_CLAIM_EXPIRED`, blocked session, no
+  re-execution) by approve/deny, or cleared by stop, with ledger evidence
+  finalized when any late adapter completion arrives. The ledger is bounded at
+  32 entries and refuses new host actions fail-closed with `ACTION_LEDGER_FULL`
+  rather than evicting replay keys.
+
+`smith steer <session-id> --message <text> [--script <file> | --live]` queues
+messages for a running session or a `waiting_for_approval` session, and resumes
+a `waiting_for_answer` or `blocked` session with the same pending-question
+context rules as `respond`. Queued messages are drained only at turn
+boundaries in bounded batches (up to 4 entries / bounded message size), recorded
+as `steer` messages; a full queue fails closed with `STEERING_QUEUE_FULL`.
+Steering queued while a running turn ends `blocked` (for example a policy-denied
+host action) is still delivered as the next turn instead of being stranded.
+`stop` works for waiting-for-answer/approval and blocked/running sessions,
+clears queued steering and finalizes any unresolved `in_flight` ledger entry as
+failed `ACTION_IN_FLIGHT`. If queued steering cannot start because the turn
+limit is reached (including after approval execution), the session fails closed
+with `TURN_LIMIT` and clears the queue rather than leaving it stranded. `approve`/`deny` and `steer` accept optional
+`--live`/`--script` runtime flags: no model call is needed for approval
+decisions without queued steering or steering that only queues for running /
+waiting-for-approval sessions; if a follow-up turn is required (queued steering
+after approval, or steering a waiting-for-answer/blocked session) omitting
+`--live`/`--script` fails closed before mutating session state. P1.2 remains
+dry-run/trusted-fixture only: real GitHub actions, permission scopes and remote
+writes remain P1.3/P1.4 work.
+
 ## State, secrets and generated files
 
 Persistent Smith session state uses a configurable private host state directory:

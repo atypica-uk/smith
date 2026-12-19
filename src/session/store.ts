@@ -70,6 +70,8 @@ export interface SessionStoreOptions {
   idFactory?: () => string;
 }
 
+const SESSION_LOCK_STALE_MS = 30_000;
+
 function realPathFor(target: string): string {
   let cursor = path.resolve(target);
   const tail: string[] = [];
@@ -169,36 +171,44 @@ export class SessionStore {
     if (existsSync(this.sessionPath(id))) {
       throw new SessionError("SESSION_EXISTS", "Session already exists");
     }
-    const record = SessionRecordSchema.parse({
-      version: SESSION_SCHEMA_VERSION,
-      id,
-      status: "running",
-      repository: parsedRequest.data.repository,
-      source: parsedRequest.data.source,
-      ...(parsedRequest.data.metadata === undefined
-        ? {}
-        : { metadata: parsedRequest.data.metadata }),
-      ...(options.workspacePath === undefined ? {} : { workspacePath: options.workspacePath }),
-      turnCount: 1,
-      maxTurns,
-      messages: [
-        {
-          id: "msg_1_user",
-          role: "user",
-          kind: "request",
-          text: parsedRequest.data.text,
-          turn: 1,
-          createdAt: now,
-        },
-      ],
-      actionRequests: [],
-      actionResults: [],
-      historyTruncated: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-    this.writeAtomically(record);
-    return record;
+    const release = this.lockSession(id);
+    try {
+      if (existsSync(this.sessionPath(id))) {
+        throw new SessionError("SESSION_EXISTS", "Session already exists");
+      }
+      const record = SessionRecordSchema.parse({
+        version: SESSION_SCHEMA_VERSION,
+        id,
+        status: "running",
+        repository: parsedRequest.data.repository,
+        source: parsedRequest.data.source,
+        ...(parsedRequest.data.metadata === undefined
+          ? {}
+          : { metadata: parsedRequest.data.metadata }),
+        ...(options.workspacePath === undefined ? {} : { workspacePath: options.workspacePath }),
+        turnCount: 1,
+        maxTurns,
+        messages: [
+          {
+            id: "msg_1_user",
+            role: "user",
+            kind: "request",
+            text: parsedRequest.data.text,
+            turn: 1,
+            createdAt: now,
+          },
+        ],
+        actionRequests: [],
+        actionResults: [],
+        historyTruncated: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.writeAtomically(record);
+      return record;
+    } finally {
+      release();
+    }
   }
 
   /** Loads and strictly validates one session record by id. */
@@ -238,23 +248,206 @@ export class SessionStore {
 
   /** Atomically updates a session record via a pure mutator callback. */
   update(id: string, updater: (current: SessionRecord) => SessionRecord): SessionRecord {
-    const current = this.load(id);
-    const next = updater(structuredClone(current));
-    const parsed = SessionRecordSchema.safeParse(next);
-    if (!parsed.success) {
-      throw new SessionError(
-        "INVALID_SESSION_RECORD",
-        `Updated session record is invalid: ${formatSchemaIssues(parsed.error)}`,
-      );
+    return this.commitUpdate(id, undefined, updater);
+  }
+
+  /** Updates a session only when its persisted optimistic revision matches. */
+  updateIfRevision(
+    id: string,
+    expectedRevision: number,
+    updater: (current: SessionRecord) => SessionRecord,
+  ): SessionRecord {
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+      throw new SessionError("INVALID_OPTIONS", "expectedRevision must be a non-negative integer");
     }
-    if (parsed.data.id !== id) {
-      throw new SessionError("INVALID_SESSION_RECORD", "Updated session id does not match");
+    return this.commitUpdate(id, expectedRevision, updater);
+  }
+
+  private commitUpdate(
+    id: string,
+    expectedRevision: number | undefined,
+    updater: (current: SessionRecord) => SessionRecord,
+  ): SessionRecord {
+    const release = this.lockSession(id);
+    try {
+      const current = this.load(id);
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+        throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+      }
+      const next = updater(structuredClone(current));
+      const parsed = SessionRecordSchema.safeParse({
+        ...next,
+        revision: current.revision + 1,
+      });
+      if (!parsed.success) {
+        throw new SessionError(
+          "INVALID_SESSION_RECORD",
+          `Updated session record is invalid: ${formatSchemaIssues(parsed.error)}`,
+        );
+      }
+      if (parsed.data.id !== id) {
+        throw new SessionError("INVALID_SESSION_RECORD", "Updated session id does not match");
+      }
+      if (parsed.data.createdAt !== current.createdAt) {
+        throw new SessionError("INVALID_SESSION_RECORD", "Session creation time is immutable");
+      }
+      this.writeAtomically(parsed.data);
+      return parsed.data;
+    } finally {
+      release();
     }
-    if (parsed.data.createdAt !== current.createdAt) {
-      throw new SessionError("INVALID_SESSION_RECORD", "Session creation time is immutable");
+  }
+
+  private isStaleLock(lockPath: string): boolean {
+    let stats: ReturnType<typeof statSync>;
+    try {
+      stats = statSync(lockPath);
+    } catch {
+      return true;
     }
-    this.writeAtomically(parsed.data);
-    return parsed.data;
+    let raw = "";
+    try {
+      raw = readFileSync(lockPath, "utf8");
+    } catch {
+      return false;
+    }
+    let pid: number | undefined;
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        pid = parsed.pid;
+      }
+    } catch {
+      pid = undefined;
+    }
+    if (pid !== undefined) {
+      if (pid === process.pid) return false;
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH";
+      }
+    }
+    return Date.now() - stats.mtimeMs > SESSION_LOCK_STALE_MS;
+  }
+
+  private tryRecoverStaleLock(lockPath: string): boolean {
+    const recoverPath = `${lockPath}.recover`;
+    let recoverFd: number | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        recoverFd = openSync(recoverPath, "wx", 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        }
+        if (attempt === 0 && this.isStaleLock(recoverPath)) {
+          try {
+            unlinkSync(recoverPath);
+          } catch {
+            throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+          }
+          continue;
+        }
+        return false;
+      }
+    }
+    if (recoverFd === undefined) return false;
+    const lockedRecoverFd = recoverFd;
+    try {
+      writeFileSync(lockedRecoverFd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    } catch {
+      try {
+        closeSync(lockedRecoverFd);
+      } catch {
+        unlinkSync(recoverPath);
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+      }
+      try {
+        unlinkSync(recoverPath);
+      } catch {
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+      }
+      throw new SessionError("WRITE_FAILED", "Unable to write session record");
+    }
+    try {
+      if (!existsSync(lockPath)) return true;
+      if (!this.isStaleLock(lockPath)) return false;
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        return false;
+      }
+      return true;
+    } finally {
+      try {
+        closeSync(lockedRecoverFd);
+      } catch {
+        lockedRecoverFd;
+      }
+      try {
+        unlinkSync(recoverPath);
+      } catch {
+        lockedRecoverFd;
+      }
+    }
+  }
+
+  private lockSession(id: string): () => void {
+    this.assertSessionId(id);
+    this.ensureSessionsDir();
+    const lockPath = path.join(this.sessionsDir, `.${id}.lock`);
+    let fd: number | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fd = openSync(lockPath, "wx", 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        }
+        if (attempt < 2 && this.tryRecoverStaleLock(lockPath)) {
+          continue;
+        }
+        throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+      }
+    }
+    if (fd === undefined) {
+      throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+    }
+    const lockedFd = fd;
+    try {
+      writeFileSync(lockedFd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    } catch {
+      try {
+        closeSync(lockedFd);
+      } catch {
+        fd = undefined;
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        fd = undefined;
+      }
+      throw new SessionError("WRITE_FAILED", "Unable to write session record");
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try {
+        closeSync(lockedFd);
+      } catch {
+        released = true;
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        released = true;
+      }
+    };
   }
 
   /** Lists all valid sessions in this state directory, newest update first. */
