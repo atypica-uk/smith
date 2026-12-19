@@ -10,6 +10,7 @@ import {
   type ActionLedgerEntry,
   type HostActionPayload,
   type HostActionResult,
+  type SteeringQueueEntry,
 } from "../actions/schemas.js";
 import { CapabilityError } from "../capabilities/errors.js";
 import {
@@ -201,15 +202,24 @@ export function stopSession(
       `Cannot stop session ${current.id} in status ${current.status}`,
     );
   }
+  if (current.pendingApproval?.claim !== undefined) {
+    throw new SessionError("STATE_CONFLICT", "Host action approval is in progress");
+  }
   const updatedAt = clock().toISOString();
-  return store.update(sessionId, (session) => ({
-    ...session,
-    status: "stopped",
-    pendingQuestion: undefined,
-    pendingApproval: undefined,
-    error: undefined,
-    updatedAt,
-  }));
+  return store.update(sessionId, (session) => {
+    if (session.pendingApproval?.claim !== undefined) {
+      throw new SessionError("STATE_CONFLICT", "Host action approval is in progress");
+    }
+    return {
+      ...session,
+      status: "stopped",
+      pendingQuestion: undefined,
+      pendingApproval: undefined,
+      steeringQueue: [],
+      error: undefined,
+      updatedAt,
+    };
+  });
 }
 
 /**
@@ -415,6 +425,9 @@ export class SessionHarness {
     ) {
       throw new SessionError("APPROVAL_CONFLICT", "Unknown or stale approval");
     }
+    if (current.pendingApproval.claim !== undefined) {
+      throw new SessionError("APPROVAL_CONFLICT", "Approval action is already in progress");
+    }
     const pending = current.pendingApproval;
     const action = current.actionRequests.find((entry) => entry.id === pending.actionId);
     if (action === undefined || action.kind !== "host_action" || action.action !== pending.action) {
@@ -462,11 +475,27 @@ export class SessionHarness {
       });
       return await this.resumeQueuedSteering(updated);
     }
+    const claimed = this.store.update(current.id, (session) => {
+      if (session.status !== "waiting_for_approval" || session.pendingApproval?.id !== pending.id) {
+        throw new SessionError("APPROVAL_CONFLICT", "Pending approval changed");
+      }
+      if (session.pendingApproval.claim !== undefined) {
+        throw new SessionError("APPROVAL_CONFLICT", "Approval action is already in progress");
+      }
+      return {
+        ...session,
+        pendingApproval: {
+          ...session.pendingApproval,
+          claim: { actor, claimedAt: now },
+        },
+        updatedAt: now,
+      };
+    });
     const executed = await this.executeHostAction(
-      current,
+      claimed,
       action,
       pending.payload,
-      { approvalId: pending.id, actor, decidedAt: now },
+      { approvalId: pending.id, actor, decidedAt: now, claimedAt: now },
       now,
     );
     return await this.resumeQueuedSteering(executed);
@@ -501,6 +530,9 @@ export class SessionHarness {
     ) {
       throw new SessionError("APPROVAL_CONFLICT", "Unknown or stale approval");
     }
+    if (current.pendingApproval.claim !== undefined) {
+      throw new SessionError("APPROVAL_CONFLICT", "Approval action is already in progress");
+    }
     const pending = current.pendingApproval;
     const action = current.actionRequests.find((entry) => entry.id === pending.actionId);
     if (action === undefined || action.kind !== "host_action" || action.action !== pending.action) {
@@ -519,7 +551,11 @@ export class SessionHarness {
       createdAt: now,
     });
     const updated = this.store.update(current.id, (session) => {
-      if (session.status !== "waiting_for_approval" || session.pendingApproval?.id !== pending.id) {
+      if (
+        session.status !== "waiting_for_approval" ||
+        session.pendingApproval?.id !== pending.id ||
+        session.pendingApproval.claim !== undefined
+      ) {
         throw new SessionError("APPROVAL_CONFLICT", "Pending approval changed");
       }
       const appended = appendActionResult(session.actionResults, result);
@@ -755,7 +791,9 @@ export class SessionHarness {
     session: SessionRecord,
     stored: StoredActionRequest,
     payload: HostActionPayload | undefined,
-    approval: { approvalId: string; actor: string; decidedAt: string } | undefined,
+    approval:
+      | { approvalId: string; actor: string; decidedAt: string; claimedAt?: string }
+      | undefined,
     now: string,
   ): Promise<SessionRecord> {
     const action = stored.action;
@@ -766,7 +804,9 @@ export class SessionHarness {
     if (
       approval !== undefined &&
       (latest.status !== "waiting_for_approval" ||
-        latest.pendingApproval?.id !== approval.approvalId)
+        latest.pendingApproval?.id !== approval.approvalId ||
+        latest.pendingApproval.claim?.actor !== approval.actor ||
+        latest.pendingApproval.claim?.claimedAt !== approval.claimedAt)
     ) {
       throw new SessionError("APPROVAL_CONFLICT", "Pending approval changed");
     }
@@ -841,15 +881,18 @@ export class SessionHarness {
       if (
         approval !== undefined &&
         (existing.status !== "waiting_for_approval" ||
-          existing.pendingApproval?.id !== approval.approvalId)
+          existing.pendingApproval?.id !== approval.approvalId ||
+          existing.pendingApproval.claim?.actor !== approval.actor ||
+          existing.pendingApproval.claim?.claimedAt !== approval.claimedAt)
       ) {
         throw new SessionError("APPROVAL_CONFLICT", "Pending approval changed");
       }
       const appended = appendActionResult(existing.actionResults, result);
       const failed = result.status === "failed";
+      const stopped = existing.status === "stopped";
       return {
         ...existing,
-        status: failed ? "blocked" : "done",
+        status: stopped ? "stopped" : failed ? "blocked" : "done",
         pendingQuestion: undefined,
         pendingApproval: undefined,
         actionResults: appended.items,
@@ -858,9 +901,10 @@ export class SessionHarness {
             ? existing.actionLedger
             : [...existing.actionLedger, ledgerEntry],
         historyTruncated: existing.historyTruncated || appended.truncated,
-        error: failed
-          ? { code: result.reason ?? "HOST_ACTION_FAILED", message: "Host action failed" }
-          : undefined,
+        error:
+          !stopped && failed
+            ? { code: result.reason ?? "HOST_ACTION_FAILED", message: "Host action failed" }
+            : undefined,
         updatedAt: now,
       };
     });
@@ -871,56 +915,69 @@ export class SessionHarness {
     now: string,
     pendingQuestion: string | undefined,
   ): { session: SessionRecord; context: TurnContext } | undefined {
-    if (session.steeringQueue.length === 0) return undefined;
-    const batchEntries = [];
-    let text = "";
-    for (const entry of session.steeringQueue.slice(0, MAX_STEERING_BATCH)) {
-      const next = text === "" ? entry.text : `${text}\n\n${entry.text}`;
-      if (text !== "" && next.length > MAX_MESSAGE_CHARS) break;
-      batchEntries.push(entry);
-      text = next;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const latest = this.store.load(session.id);
+      if (latest.status === "stopped") return undefined;
+      if (latest.steeringQueue.length === 0) return undefined;
+      const batchEntries: SteeringQueueEntry[] = [];
+      let text = "";
+      for (const entry of latest.steeringQueue.slice(0, MAX_STEERING_BATCH)) {
+        const next = text === "" ? entry.text : `${text}\n\n${entry.text}`;
+        if (text !== "" && next.length > MAX_MESSAGE_CHARS) break;
+        batchEntries.push(entry);
+        text = next;
+      }
+      if (batchEntries.length === 0) return undefined;
+      const nextTurn = latest.turnCount + 1;
+      const effectiveMaxTurns = Math.min(latest.maxTurns, this.maxTurns);
+      if (nextTurn > effectiveMaxTurns) {
+        this.failSession(latest.id, "TURN_LIMIT", `Turn limit reached (${effectiveMaxTurns})`);
+        throw new SessionError(
+          "TURN_LIMIT",
+          `Session ${latest.id} reached the turn limit (${effectiveMaxTurns})`,
+        );
+      }
+      const historyForRuntime = structuredClone(latest.messages);
+      const steerMessage: SessionMessage = {
+        id: `msg_${nextTurn}_user`,
+        role: "user",
+        kind: "steer",
+        text,
+        turn: nextTurn,
+        createdAt: now,
+      };
+      try {
+        const updated = this.store.updateIfRevision(latest.id, latest.revision, (existing) => {
+          const appended = appendMessage(existing.messages, steerMessage);
+          return {
+            ...existing,
+            status: "running",
+            turnCount: nextTurn,
+            messages: appended.items,
+            historyTruncated: existing.historyTruncated || appended.truncated,
+            steeringQueue: existing.steeringQueue.slice(batchEntries.length),
+            pendingQuestion: undefined,
+            pendingApproval: undefined,
+            error: undefined,
+            updatedAt: now,
+          };
+        });
+        return {
+          session: updated,
+          context: {
+            history: historyForRuntime,
+            ...(pendingQuestion === undefined ? {} : { pendingQuestion }),
+            userMessage: text,
+          },
+        };
+      } catch (error) {
+        if (error instanceof SessionError && error.code === "STATE_CONFLICT" && attempt < 2) {
+          continue;
+        }
+        throw error;
+      }
     }
-    if (batchEntries.length === 0) return undefined;
-    const nextTurn = session.turnCount + 1;
-    const effectiveMaxTurns = Math.min(session.maxTurns, this.maxTurns);
-    if (nextTurn > effectiveMaxTurns) {
-      this.failSession(session.id, "TURN_LIMIT", `Turn limit reached (${effectiveMaxTurns})`);
-      throw new SessionError(
-        "TURN_LIMIT",
-        `Session ${session.id} reached the turn limit (${effectiveMaxTurns})`,
-      );
-    }
-    const historyForRuntime = structuredClone(session.messages);
-    const steerMessage: SessionMessage = {
-      id: `msg_${nextTurn}_user`,
-      role: "user",
-      kind: "steer",
-      text,
-      turn: nextTurn,
-      createdAt: now,
-    };
-    const appended = appendMessage(session.messages, steerMessage);
-    const remaining = session.steeringQueue.slice(batchEntries.length);
-    const updated = this.store.update(session.id, (existing) => ({
-      ...existing,
-      status: "running",
-      turnCount: nextTurn,
-      messages: appended.items,
-      historyTruncated: existing.historyTruncated || appended.truncated,
-      steeringQueue: remaining,
-      pendingQuestion: undefined,
-      pendingApproval: undefined,
-      error: undefined,
-      updatedAt: now,
-    }));
-    return {
-      session: updated,
-      context: {
-        history: historyForRuntime,
-        ...(pendingQuestion === undefined ? {} : { pendingQuestion }),
-        userMessage: text,
-      },
-    };
+    throw new SessionError("STATE_CONFLICT", "Session changed concurrently during steering");
   }
 
   private async resumeQueuedSteering(session: SessionRecord): Promise<SessionRecord> {
@@ -935,11 +992,18 @@ export class SessionHarness {
     envelope: TurnEnvelope,
     updatedAt: string,
   ): Promise<SessionRecord> {
+    const beforeFinalize = this.store.load(session.id);
+    if (beforeFinalize.status === "stopped") return beforeFinalize;
     const steered = this.startSteeringTurn(session, updatedAt, envelope.question?.text);
     if (steered !== undefined) {
       return await this.runTurnLoop(steered.session, steered.context);
     }
-    return this.finalizeEnvelope(session, envelope, updatedAt);
+    const finalized = this.finalizeEnvelope(session, envelope, updatedAt);
+    const late = this.startSteeringTurn(finalized, updatedAt, envelope.question?.text);
+    if (late !== undefined) {
+      return await this.runTurnLoop(late.session, late.context);
+    }
+    return finalized;
   }
 
   private resolveSessionWorkspace(session: SessionRecord): string | undefined {
@@ -991,16 +1055,46 @@ export class SessionHarness {
       raw = await this.runtime.runTurn(input, capabilities);
     } catch (error) {
       if (error instanceof RuntimeAdapterError) {
+        const latest = this.store.load(session.id);
+        if (latest.status === "stopped") {
+          throw new SessionError("RUNTIME_ERROR", error.message);
+        }
+        if (latest.status !== "running" || latest.turnCount !== session.turnCount) {
+          throw new SessionError(
+            "STATE_CONFLICT",
+            "Session changed concurrently during an active turn",
+          );
+        }
         this.failSession(session.id, error.code, error.message);
         throw new SessionError("RUNTIME_ERROR", error.message);
       }
       const message = "Agent runtime failed";
+      const latest = this.store.load(session.id);
+      if (latest.status === "stopped") {
+        throw new SessionError("RUNTIME_ERROR", message);
+      }
+      if (latest.status !== "running" || latest.turnCount !== session.turnCount) {
+        throw new SessionError(
+          "STATE_CONFLICT",
+          "Session changed concurrently during an active turn",
+        );
+      }
       this.failSession(session.id, "RUNTIME_ERROR", message);
       throw new SessionError("RUNTIME_ERROR", message);
     }
     const parsed = TurnEnvelopeSchema.safeParse(raw);
     if (!parsed.success) {
       const message = "Agent returned an invalid turn envelope";
+      const latest = this.store.load(session.id);
+      if (latest.status === "stopped") {
+        throw new SessionError("INVALID_TURN", message);
+      }
+      if (latest.status !== "running" || latest.turnCount !== session.turnCount) {
+        throw new SessionError(
+          "STATE_CONFLICT",
+          "Session changed concurrently during an active turn",
+        );
+      }
       this.failSession(session.id, "INVALID_TURN", message);
       throw new SessionError("INVALID_TURN", message);
     }
@@ -1013,7 +1107,14 @@ export class SessionHarness {
     let context = initial;
     let activePublish: ActivePublish | undefined;
     while (true) {
-      const envelope = await this.invokeRuntimeTurn(current, context, workspaceRoot);
+      let envelope: TurnEnvelope;
+      try {
+        envelope = await this.invokeRuntimeTurn(current, context, workspaceRoot);
+      } catch (error) {
+        const latest = this.store.load(current.id);
+        if (latest.status === "stopped") return latest;
+        throw error;
+      }
       const latest = this.store.load(current.id);
       if (latest.status === "stopped") return latest;
       if (latest.status !== "running" || latest.turnCount !== current.turnCount) {
@@ -1109,6 +1210,9 @@ export class SessionHarness {
           if (afterHost.status === "done" && afterHost.error === undefined) {
             return await this.finalizeOrSteer(afterHost, envelope, now);
           }
+          if (afterHost.status === "blocked" && afterHost.steeringQueue.length > 0) {
+            return await this.finalizeOrSteer(afterHost, envelope, now);
+          }
           return afterHost;
         }
       }
@@ -1145,6 +1249,15 @@ export class SessionHarness {
       } catch {
         evaluation = { status: "blocked", reason: "workspace_capture_failed", checks: [] };
       }
+      const afterChecks = this.store.load(current.id);
+      if (afterChecks.status === "stopped") return afterChecks;
+      if (afterChecks.status !== "running" || afterChecks.turnCount !== current.turnCount) {
+        throw new SessionError(
+          "STATE_CONFLICT",
+          "Session changed concurrently during an active turn",
+        );
+      }
+      current = afterChecks;
       if (evaluation.status === "ready") {
         const result = this.buildPublishResult(
           original,
@@ -1275,19 +1388,22 @@ export class SessionHarness {
     updatedAt: string,
   ): SessionRecord {
     const waiting = envelope.question !== undefined;
-    return this.store.update(session.id, (existing) => ({
-      ...existing,
-      status: waiting ? "waiting_for_answer" : "done",
-      pendingQuestion: waiting
-        ? {
-            turn: existing.turnCount,
-            text: envelope.question?.text ?? "",
-            askedAt: updatedAt,
-          }
-        : undefined,
-      error: undefined,
-      updatedAt,
-    }));
+    return this.store.update(session.id, (existing) => {
+      if (existing.status === "stopped") return existing;
+      return {
+        ...existing,
+        status: waiting ? "waiting_for_answer" : "done",
+        pendingQuestion: waiting
+          ? {
+              turn: existing.turnCount,
+              text: envelope.question?.text ?? "",
+              askedAt: updatedAt,
+            }
+          : undefined,
+        error: undefined,
+        updatedAt,
+      };
+    });
   }
 
   private failSession(sessionId: string, code: string, message: string): SessionRecord {

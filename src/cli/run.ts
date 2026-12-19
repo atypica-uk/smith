@@ -70,8 +70,8 @@ Options:
   --message <text>        Follow-up answer or steering text (respond/steer)
   --approval-id <id>      Pending approval id (approve/deny)
   --actor <id>            Host actor identity for approval decisions (default host)
-  --script <path>         JSON array of scripted runtime turn envelopes (run/respond)
-  --live                  Use the real Foundry runtime (run/respond)
+  --script <path>         JSON array of scripted turns (run/respond/steer/approve/deny)
+  --live                  Use the real Foundry runtime (run/respond/steer/approve/deny)
   --env-config <path>     Host-supplied environment config for live runs/checks
   --workspace-parent <dir> Parent directory for disposable live workspaces (run)
   --model-provider <id>   Model provider override for live mode (also SMITH_MODEL_PROVIDER)
@@ -281,7 +281,7 @@ function liveHarnessOptions(flags: Record<string, string | true>): {
 function loadOptionalRuntime(
   flags: Record<string, string | true>,
   context: CliContext,
-): { runtime: AgentRuntime; liveOptions: Record<string, unknown> } {
+): { runtime: AgentRuntime; liveOptions: Record<string, unknown>; configured: boolean } {
   const live = booleanFlag(flags, "--live");
   const script = optionalValue(flags, "--script");
   if (live && script !== undefined) {
@@ -301,6 +301,7 @@ function loadOptionalRuntime(
   return {
     runtime,
     liveOptions: live ? liveHarnessOptions(flags) : {},
+    configured: live || script !== undefined,
   };
 }
 
@@ -494,6 +495,9 @@ async function runApproval(
   const actor = optionalValue(parsed.flags, "--actor");
   const selected = loadOptionalRuntime(parsed.flags, context);
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  if (!selected.configured && store.load(sessionId).steeringQueue.length > 0) {
+    throw new CliUsageError("Specify --live or --script to continue queued steering");
+  }
   const harness = new SessionHarness({
     store,
     runtime: selected.runtime,
@@ -519,6 +523,13 @@ async function runSteer(argv: readonly string[], io: CliIO, context: CliContext)
   const message = requiredValue(parsed.flags, "--message");
   const selected = loadOptionalRuntime(parsed.flags, context);
   const store = new SessionStore({ stateDir: resolveStateDirFromCli(parsed.flags, context) });
+  const current = store.load(sessionId);
+  if (
+    (current.status === "waiting_for_answer" || current.status === "blocked") &&
+    !selected.configured
+  ) {
+    throw new CliUsageError("Specify --live or --script to resume steering for this session");
+  }
   const harness = new SessionHarness({
     store,
     runtime: selected.runtime,

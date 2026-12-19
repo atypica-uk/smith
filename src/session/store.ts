@@ -70,6 +70,8 @@ export interface SessionStoreOptions {
   idFactory?: () => string;
 }
 
+const SESSION_LOCK_STALE_MS = 30_000;
+
 function realPathFor(target: string): string {
   let cursor = path.resolve(target);
   const tail: string[] = [];
@@ -296,16 +298,87 @@ export class SessionStore {
     }
   }
 
+  private isStaleLock(lockPath: string): boolean {
+    let stats: ReturnType<typeof statSync>;
+    try {
+      stats = statSync(lockPath);
+    } catch {
+      return true;
+    }
+    let raw = "";
+    try {
+      raw = readFileSync(lockPath, "utf8");
+    } catch {
+      return false;
+    }
+    let pid: number | undefined;
+    let createdAt: number | undefined;
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown };
+      if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        pid = parsed.pid;
+      }
+      if (typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt)) {
+        createdAt = parsed.createdAt;
+      }
+    } catch {
+      pid = undefined;
+    }
+    if (createdAt !== undefined && Date.now() - createdAt > SESSION_LOCK_STALE_MS) {
+      return true;
+    }
+    if (pid !== undefined) {
+      if (pid === process.pid) return false;
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH";
+      }
+    }
+    return Date.now() - stats.mtimeMs > SESSION_LOCK_STALE_MS;
+  }
+
   private lockSession(id: string): () => void {
     this.assertSessionId(id);
     this.ensureSessionsDir();
     const lockPath = path.join(this.sessionsDir, `.${id}.lock`);
-    let fd: number;
-    try {
-      fd = openSync(lockPath, "wx", 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+    let fd: number | undefined;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        fd = openSync(lockPath, "wx", 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw new SessionError("WRITE_FAILED", "Unable to write session record");
+        }
+        if (attempt === 0 && this.isStaleLock(lockPath)) {
+          try {
+            unlinkSync(lockPath);
+          } catch {
+            throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+          }
+          continue;
+        }
         throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+      }
+    }
+    if (fd === undefined) {
+      throw new SessionError("STATE_CONFLICT", "Session changed concurrently");
+    }
+    const lockedFd = fd;
+    try {
+      writeFileSync(lockedFd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    } catch {
+      try {
+        closeSync(lockedFd);
+      } catch {
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        throw new SessionError("WRITE_FAILED", "Unable to write session record");
       }
       throw new SessionError("WRITE_FAILED", "Unable to write session record");
     }
@@ -314,14 +387,14 @@ export class SessionStore {
       if (released) return;
       released = true;
       try {
-        closeSync(fd);
+        closeSync(lockedFd);
       } catch {
-        return;
+        released = true;
       }
       try {
         unlinkSync(lockPath);
       } catch {
-        return;
+        released = true;
       }
     };
   }

@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AgentRuntime,
   type CliContext,
+  type HostActionAdapterResult,
   HostActionCoordinator,
   HostActionRequestSchema,
   hostActionIdempotencyKey,
@@ -47,6 +48,19 @@ function expectSessionErrorSync(action: () => unknown, code: string): void {
     return;
   }
   throw new Error(`Expected SessionError(${code})`);
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolveHook: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolveHook = resolve;
+  });
+  return {
+    promise,
+    resolve(value: T) {
+      resolveHook?.(value);
+    },
+  };
 }
 
 async function expectSessionError(action: Promise<unknown>, code: string): Promise<SessionError> {
@@ -105,6 +119,30 @@ describe("session revision and extended state schema", () => {
       () => store.updateIfRevision(created.id, -1, (current) => current),
       "INVALID_OPTIONS",
     );
+  });
+
+  it("fails closed on live lock files and recovers stale locks", () => {
+    const store = makeStore();
+    const created = store.create(request());
+    const lockPath = path.join(store.stateDir, "sessions", `.${created.id}.lock`);
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+    expectSessionErrorSync(
+      () =>
+        store.update(created.id, (current) => ({
+          ...current,
+          status: "done",
+        })),
+      "STATE_CONFLICT",
+    );
+    expect(store.load(created.id)).toEqual(created);
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() - 60_000 }));
+    const updated = store.update(created.id, (current) => ({
+      ...current,
+      status: "done",
+    }));
+    expect(updated.status).toBe("done");
+    expect(updated.revision).toBe(1);
+    expect(existsSync(lockPath)).toBe(false);
   });
 
   it("validates waiting_for_approval, pending approvals, blocked and bounded queues", () => {
@@ -857,6 +895,281 @@ describe("approval and steering harness flow", () => {
     expect(adapterCalls).toBe(0);
   });
 
+  it("executes at most once under concurrent approvals and rejects racing deny/stop", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    const adapterCalls: unknown[] = [];
+    let markStarted: (() => void) | undefined;
+    const adapterStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const adapterGate = deferred<HostActionAdapterResult>();
+    const coordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.write"], approvalRequired: true },
+      adapter: {
+        execute(input) {
+          adapterCalls.push(input);
+          markStarted?.();
+          return adapterGate.promise;
+        },
+      },
+      dryRun: false,
+    });
+    const harness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope()]),
+      hostActions: coordinator,
+    });
+    const waiting = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host.",
+    });
+    const firstApprove = harness.approve(waiting.id, "apr_1_0", { actor: "alice" });
+    await adapterStarted;
+    expect(store.load(waiting.id).pendingApproval?.claim).toEqual({
+      actor: "alice",
+      claimedAt: expect.any(String),
+    });
+    await expectSessionError(
+      harness.approve(waiting.id, "apr_1_0", { actor: "alice" }),
+      "APPROVAL_CONFLICT",
+    );
+    await expectSessionError(
+      harness.deny(waiting.id, "apr_1_0", { actor: "bob" }),
+      "APPROVAL_CONFLICT",
+    );
+    expectSessionErrorSync(() => harness.stop(waiting.id), "STATE_CONFLICT");
+    expect(adapterCalls).toHaveLength(1);
+    adapterGate.resolve({ output: { done: true } });
+    const approved = await firstApprove;
+    expect(approved.status).toBe("done");
+    expect(approved.pendingApproval).toBeUndefined();
+    expect(approved.actionResults).toHaveLength(1);
+    expect(approved.actionLedger).toHaveLength(1);
+    expect(adapterCalls).toHaveLength(1);
+    expect(await harness.approve(waiting.id, "apr_1_0", { actor: "alice" })).toEqual(approved);
+    expect(adapterCalls).toHaveLength(1);
+  });
+
+  it("fails closed when approve races deny or stop before claiming the approval", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    type AuthResult = { allowed: boolean; approvalRequired: boolean };
+    const gates = [deferred<AuthResult>(), deferred<AuthResult>()];
+    let authCalls = 0;
+    let adapterCalls = 0;
+    const coordinator = new HostActionCoordinator({
+      policy: {
+        authorize: (context) => {
+          if (context.actor === undefined) {
+            return { allowed: true, approvalRequired: true };
+          }
+          const gate = gates[authCalls];
+          authCalls += 1;
+          if (gate === undefined) throw new Error("Unexpected auth call");
+          return gate.promise;
+        },
+      },
+      adapter: {
+        execute() {
+          adapterCalls += 1;
+          return {};
+        },
+      },
+      dryRun: false,
+    });
+    const harness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope(), hostActionEnvelope()]),
+      hostActions: coordinator,
+    });
+    const waiting = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host.",
+    });
+    const approvePromise = harness.approve(waiting.id, "apr_1_0", { actor: "alice" });
+    expect(authCalls).toBe(1);
+    const denied = await harness.deny(waiting.id, "apr_1_0", { actor: "bob" });
+    expect(denied.status).toBe("done");
+    gates[0]?.resolve({ allowed: true, approvalRequired: true });
+    await expectSessionError(approvePromise, "APPROVAL_CONFLICT");
+    expect(adapterCalls).toBe(0);
+    expect(store.load(waiting.id).actionLedger).toEqual([]);
+
+    const secondWaiting = await harness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host again.",
+    });
+    const secondApprove = harness.approve(secondWaiting.id, "apr_1_0", { actor: "alice" });
+    expect(authCalls).toBe(2);
+    const stopped = harness.stop(secondWaiting.id);
+    expect(stopped.status).toBe("stopped");
+    gates[1]?.resolve({ allowed: true, approvalRequired: true });
+    await expectSessionError(secondApprove, "APPROVAL_CONFLICT");
+    expect(adapterCalls).toBe(0);
+    expect(store.load(secondWaiting.id).status).toBe("stopped");
+  });
+
+  it("does not overwrite stopped sessions with late runtime failures or invalid output", async () => {
+    const repo = fixtureRepo();
+    for (const mode of ["error", "invalid"] as const) {
+      const stateDir = tempDir("smith-p1-state-");
+      const store = makeStore(stateDir);
+      let markStarted: (() => void) | undefined;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let release: ((value: unknown) => void) | undefined;
+      let rejectRun: ((error: Error) => void) | undefined;
+      const runtime: AgentRuntime = {
+        runTurn: () =>
+          new Promise((resolve, reject) => {
+            markStarted?.();
+            release = resolve;
+            rejectRun = reject;
+          }),
+      };
+      const harness = new SessionHarness({ store, runtime });
+      const promise = harness.start({
+        source: "local",
+        repository: repo,
+        text: "Stop while running.",
+      });
+      await started;
+      const [active] = harness.list();
+      if (active === undefined) throw new Error("Expected active session");
+      const stopped = harness.stop(active.id);
+      expect(stopped.status).toBe("stopped");
+      if (mode === "error") {
+        rejectRun?.(new Error("late secret failure"));
+      } else {
+        release?.({ message: "" });
+      }
+      const final = await promise;
+      expect(final.status).toBe("stopped");
+      expect(final.error).toBeUndefined();
+      expect(JSON.stringify(final)).not.toContain("late secret failure");
+    }
+  });
+
+  it("preserves stopped state when stop races an auto-approved adapter execution", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    let markStarted: (() => void) | undefined;
+    const adapterStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const adapterGate = deferred<HostActionAdapterResult>();
+    let calls = 0;
+    const coordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.write"], approvalRequired: false },
+      adapter: {
+        execute() {
+          calls += 1;
+          markStarted?.();
+          return adapterGate.promise;
+        },
+      },
+      dryRun: false,
+    });
+    const harness = new SessionHarness({
+      store,
+      runtime: new ScriptedRuntime([hostActionEnvelope()]),
+      hostActions: coordinator,
+    });
+    const promise = harness.start({
+      source: "local",
+      repository: repo,
+      text: "Run auto action.",
+    });
+    await adapterStarted;
+    const [active] = harness.list();
+    if (active === undefined) throw new Error("Expected active session");
+    const stopped = harness.stop(active.id);
+    expect(stopped.status).toBe("stopped");
+    adapterGate.resolve({ output: { ok: true } });
+    const final = await promise;
+    expect(final.status).toBe("stopped");
+    expect(final.error).toBeUndefined();
+    expect(final.actionResults).toEqual([
+      expect.objectContaining({ kind: "host_action", status: "executed", output: { ok: true } }),
+    ]);
+    expect(final.actionLedger).toHaveLength(1);
+    expect(calls).toBe(1);
+  });
+
+  it("does not strand queued steering when a running host action is policy-denied", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const store = makeStore(stateDir);
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let releaseFirst: ((value: unknown) => void) | undefined;
+    let calls = 0;
+    const runtime: AgentRuntime = {
+      async runTurn() {
+        calls += 1;
+        if (calls === 1) {
+          markStarted?.();
+          return await new Promise((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { message: "Handled after denial." };
+      },
+    };
+    const harness = new SessionHarness({
+      store,
+      runtime,
+      hostActions: new HostActionCoordinator({
+        policy: { allowedActions: ["fixture.allowed"], approvalRequired: true },
+        adapter: {
+          execute() {
+            return {};
+          },
+        },
+        dryRun: false,
+      }),
+    });
+    const promise = harness.start({
+      source: "local",
+      repository: repo,
+      text: "Try forbidden host action.",
+    });
+    await started;
+    const [active] = harness.list();
+    if (active === undefined) throw new Error("Expected active session");
+    await harness.steer(active.id, "Use an allowed approach.");
+    releaseFirst?.(hostActionEnvelope("fixture.forbidden"));
+    const final = await promise;
+    expect(final.status).toBe("done");
+    expect(final.turnCount).toBe(2);
+    expect(final.steeringQueue).toEqual([]);
+    expect(final.error).toBeUndefined();
+    expect(final.actionResults).toEqual([
+      expect.objectContaining({
+        kind: "host_action",
+        status: "denied",
+        reason: "ACTION_NOT_ALLOWED",
+      }),
+    ]);
+    expect(final.messages.map((message) => message.kind)).toEqual([
+      "request",
+      "message",
+      "steer",
+      "message",
+    ]);
+    expect(calls).toBe(2);
+  });
+
   it("auto-approved host actions dry-run/replay through the ledger without duplicate adapter calls", async () => {
     const repo = fixtureRepo();
     const stateDir = tempDir("smith-p1-state-");
@@ -1364,5 +1677,161 @@ describe("approval and steering CLI", () => {
     );
     expect(invalidActor.code).toBe(1);
     expect(invalidActor.stderr).toContain("Invalid approval actor");
+  });
+
+  it("fails before mutating when a follow-up runtime is required but --live/--script was omitted", async () => {
+    const repo = fixtureRepo();
+    const stateDir = tempDir("smith-p1-state-");
+    const questionScript = scriptFile([
+      { message: "Need info.", question: { text: "Which file?" } },
+      { message: "Resumed." },
+    ]);
+    const started = await invoke([
+      "run",
+      "--repo",
+      repo,
+      "--request",
+      "Ask first.",
+      "--script",
+      questionScript,
+      "--state-dir",
+      stateDir,
+      "--json",
+    ]);
+    const waiting = JSON.parse(started.stdout) as { id: string };
+    const steerWithoutRuntime = await invoke([
+      "steer",
+      waiting.id,
+      "--message",
+      "Use src/main.ts.",
+      "--state-dir",
+      stateDir,
+    ]);
+    expect(steerWithoutRuntime.code).toBe(1);
+    expect(steerWithoutRuntime.stderr).toContain(
+      "Specify --live or --script to resume steering for this session",
+    );
+    const stillWaiting = await invoke(["status", waiting.id, "--state-dir", stateDir, "--json"]);
+    expect(JSON.parse(stillWaiting.stdout)).toMatchObject({
+      status: "waiting_for_answer",
+      pendingQuestion: { text: "Which file?" },
+      steeringQueue: [],
+    });
+
+    let adapterCalls = 0;
+    const coordinator = new HostActionCoordinator({
+      policy: { allowedActions: ["fixture.echo"], approvalRequired: true },
+      adapter: {
+        execute() {
+          adapterCalls += 1;
+          return { output: { ok: true } };
+        },
+      },
+      dryRun: false,
+    });
+    const context: CliContext = { hostActions: coordinator };
+    const approvalScript = scriptFile([
+      {
+        message: "Need approval.",
+        actionRequests: [
+          { kind: "host_action", action: "fixture.echo", summary: "Echo", payload: { x: 1 } },
+        ],
+      },
+      { message: "Follow-up after approval." },
+    ]);
+    const approvalStart = await invoke(
+      [
+        "run",
+        "--repo",
+        repo,
+        "--request",
+        "Echo via host.",
+        "--script",
+        approvalScript,
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      context,
+    );
+    const approvalWaiting = JSON.parse(approvalStart.stdout) as { id: string };
+    const queued = await invoke(
+      [
+        "steer",
+        approvalWaiting.id,
+        "--message",
+        "After approval note.",
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      context,
+    );
+    expect(queued.code).toBe(0);
+    expect(JSON.parse(queued.stdout)).toMatchObject({
+      status: "waiting_for_approval",
+      steeringQueue: [{ text: "After approval note." }],
+    });
+    const approveWithoutRuntime = await invoke(
+      [
+        "approve",
+        approvalWaiting.id,
+        "--approval-id",
+        "apr_1_0",
+        "--actor",
+        "alice",
+        "--state-dir",
+        stateDir,
+      ],
+      context,
+    );
+    expect(approveWithoutRuntime.code).toBe(1);
+    expect(approveWithoutRuntime.stderr).toContain(
+      "Specify --live or --script to continue queued steering",
+    );
+    expect(adapterCalls).toBe(0);
+    const unchanged = await invoke([
+      "status",
+      approvalWaiting.id,
+      "--state-dir",
+      stateDir,
+      "--json",
+    ]);
+    expect(JSON.parse(unchanged.stdout)).toMatchObject({
+      status: "waiting_for_approval",
+      pendingApproval: { id: "apr_1_0" },
+      actionLedger: [],
+    });
+
+    const approved = await invoke(
+      [
+        "approve",
+        approvalWaiting.id,
+        "--approval-id",
+        "apr_1_0",
+        "--actor",
+        "alice",
+        "--script",
+        approvalScript,
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      context,
+    );
+    expect(approved.code).toBe(0);
+    expect(JSON.parse(approved.stdout)).toMatchObject({
+      status: "done",
+      turnCount: 2,
+      steeringQueue: [],
+      actionResults: [expect.objectContaining({ kind: "host_action", status: "executed" })],
+      messages: [
+        { kind: "request" },
+        { kind: "message" },
+        { kind: "steer", text: "After approval note." },
+        { kind: "message", text: "Follow-up after approval." },
+      ],
+    });
+    expect(adapterCalls).toBe(1);
   });
 });

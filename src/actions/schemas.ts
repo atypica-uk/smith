@@ -140,6 +140,13 @@ export const PendingApprovalSchema = z
     summary: HostActionSummarySchema,
     payload: HostActionPayloadSchema.optional(),
     requestedAt: IsoDateSchema,
+    claim: z
+      .strictObject({
+        actor: HostActorSchema,
+        claimedAt: IsoDateSchema,
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 /** Validated pending approval record. */

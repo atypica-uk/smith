@@ -388,10 +388,16 @@ opt-in and separate from CI/default deterministic replay; the existing
 update), a bounded `steeringQueue` (max 8 entries, 4,000 chars each), an optional
 `pendingApproval`, and an append-only `actionLedger` (max 32 entries). Writes
 take a private per-session lock and `updateIfRevision` rejects stale revisions
-with `STATE_CONFLICT`; concurrent `steer` calls while a turn is running are
-queued atomically and never overwrite the active turn's updates. Session
+with `STATE_CONFLICT`; a live lock file from another writer fails closed with
+`STATE_CONFLICT` while a stale lock (dead pid, malformed aged lock or claim
+older than 30 s) is recovered. Concurrent `steer` calls while a turn is running
+are queued atomically, drained with CAS-protected turn-boundary commits and
+never overwrite the active turn's updates. Session
 statuses now include `waiting_for_approval` (requires `pendingApproval`) and
-`blocked` (host-side denial/failure; resumable via `steer`).
+`blocked` (host-side denial/failure; resumable via `steer`). Late runtime
+errors/invalid envelopes after `stop`, and auto-approved adapter completions
+after `stop`, preserve the stopped status (still recording any completed
+result/ledger entry) instead of overwriting it with `failed`/`done`.
 
 A runtime turn can request one generic host action (alone in `actionRequests`):
 
@@ -439,11 +445,17 @@ a `waiting_for_answer` or `blocked` session with the same pending-question
 context rules as `respond`. Queued messages are drained only at turn
 boundaries in bounded batches (up to 4 entries / bounded message size), recorded
 as `steer` messages; a full queue fails closed with `STEERING_QUEUE_FULL`.
-`stop` works for waiting-for-answer/approval and blocked/running sessions.
-`approve`/`deny` and `steer` accept optional `--live`/`--script` runtime flags
-when queued steering needs a follow-up turn; otherwise approval decisions need
-no model call. P1.2 remains dry-run/trusted-fixture only: real GitHub actions,
-permission scopes and remote writes remain P1.3/P1.4 work.
+Steering queued while a running turn ends `blocked` (for example a policy-denied
+host action) is still delivered as the next turn instead of being stranded.
+`stop` works for waiting-for-answer/approval and blocked/running sessions and
+clears queued steering. `approve`/`deny` and `steer` accept optional
+`--live`/`--script` runtime flags: no model call is needed for approval
+decisions without queued steering or steering that only queues for running /
+waiting-for-approval sessions; if a follow-up turn is required (queued steering
+after approval, or steering a waiting-for-answer/blocked session) omitting
+`--live`/`--script` fails closed before mutating session state. P1.2 remains
+dry-run/trusted-fixture only: real GitHub actions, permission scopes and remote
+writes remain P1.3/P1.4 work.
 
 ## State, secrets and generated files
 
