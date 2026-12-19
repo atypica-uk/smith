@@ -240,6 +240,16 @@ export function stopSession(
       pendingQuestion: undefined,
       pendingApproval: undefined,
       steeringQueue: [],
+      actionLedger: session.actionLedger.map((entry) =>
+        entry.status === "in_flight"
+          ? {
+              ...entry,
+              status: "failed" as const,
+              reason: "ACTION_IN_FLIGHT",
+              dryRun: false,
+            }
+          : entry,
+      ),
       error: undefined,
       updatedAt,
     };
@@ -1168,12 +1178,7 @@ export class SessionHarness {
           existing.pendingApproval.claim?.claimedAt === approval.claimedAt &&
           existing.pendingApproval.claim?.idempotencyKey === idempotencyKey);
       let actionLedger = existing.actionLedger;
-      if (
-        !wasReplayed &&
-        existingEntry !== undefined &&
-        (didExecute || finalizedFailure) &&
-        (existingEntry.status === "in_flight" || (approval !== undefined && !pendingMatches))
-      ) {
+      if (!wasReplayed && existingEntry !== undefined && (didExecute || finalizedFailure)) {
         const ledgerStatus: "dry_run" | "executed" | "failed" =
           finalStatus === "failed" ? "failed" : finalStatus === "dry_run" ? "dry_run" : "executed";
         actionLedger = existing.actionLedger.map((entry, index) =>
@@ -1289,12 +1294,7 @@ export class SessionHarness {
       const nextTurn = latest.turnCount + 1;
       const effectiveMaxTurns = Math.min(latest.maxTurns, this.maxTurns);
       if (nextTurn > effectiveMaxTurns) {
-        this.failSession(
-          latest.id,
-          "TURN_LIMIT",
-          `Turn limit reached (${effectiveMaxTurns})`,
-          latest.turnCount,
-        );
+        this.failSessionForTurnLimit(latest.id, effectiveMaxTurns, latest.turnCount);
         throw new SessionError(
           "TURN_LIMIT",
           `Session ${latest.id} reached the turn limit (${effectiveMaxTurns})`,
@@ -1791,6 +1791,26 @@ export class SessionHarness {
             }
           : undefined,
         error: undefined,
+        updatedAt,
+      };
+    });
+  }
+
+  private failSessionForTurnLimit(
+    sessionId: string,
+    maxTurns: number,
+    expectedTurn: number,
+  ): SessionRecord {
+    const updatedAt = this.clock().toISOString();
+    return this.store.update(sessionId, (session) => {
+      if (session.status === "stopped" || session.turnCount !== expectedTurn) return session;
+      return {
+        ...session,
+        status: "failed",
+        pendingQuestion: undefined,
+        pendingApproval: undefined,
+        steeringQueue: [],
+        error: { code: "TURN_LIMIT", message: `Turn limit reached (${maxTurns})` },
         updatedAt,
       };
     });

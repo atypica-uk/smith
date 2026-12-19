@@ -458,8 +458,11 @@ boundaries in bounded batches (up to 4 entries / bounded message size), recorded
 as `steer` messages; a full queue fails closed with `STEERING_QUEUE_FULL`.
 Steering queued while a running turn ends `blocked` (for example a policy-denied
 host action) is still delivered as the next turn instead of being stranded.
-`stop` works for waiting-for-answer/approval and blocked/running sessions and
-clears queued steering. `approve`/`deny` and `steer` accept optional
+`stop` works for waiting-for-answer/approval and blocked/running sessions,
+clears queued steering and finalizes any unresolved `in_flight` ledger entry as
+failed `ACTION_IN_FLIGHT`. If queued steering cannot start because the turn
+limit is reached (including after approval execution), the session fails closed
+with `TURN_LIMIT` and clears the queue rather than leaving it stranded. `approve`/`deny` and `steer` accept optional
 `--live`/`--script` runtime flags: no model call is needed for approval
 decisions without queued steering or steering that only queues for running /
 waiting-for-approval sessions; if a follow-up turn is required (queued steering

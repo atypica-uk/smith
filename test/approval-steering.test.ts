@@ -1018,7 +1018,79 @@ describe("approval and steering harness flow", () => {
     const finalStopped = await secondApprove;
     expect(finalStopped.status).toBe("stopped");
     expect(finalStopped.error).toBeUndefined();
+    expect(finalStopped.actionLedger[0]).toMatchObject({
+      status: "executed",
+      output: { late: true },
+    });
     expect(adapterCalls).toBe(2);
+  });
+
+  it("fails closed with TURN_LIMIT without stranding queued steering", async () => {
+    const repo = fixtureRepo();
+    const blockedStore = makeStore(tempDir("smith-p1-state-"));
+    const blockedHarness = new SessionHarness({
+      store: blockedStore,
+      runtime: new ScriptedRuntime([hostActionEnvelope("fixture.forbidden")]),
+      maxTurns: 1,
+      hostActions: new HostActionCoordinator({
+        policy: { allowedActions: ["fixture.allowed"], approvalRequired: true },
+      }),
+    });
+    const blocked = await blockedHarness.start({
+      source: "local",
+      repository: repo,
+      text: "Try forbidden action.",
+    });
+    expect(blocked.status).toBe("blocked");
+    await expectSessionError(blockedHarness.steer(blocked.id, "Try again."), "TURN_LIMIT");
+    const failedBlocked = blockedStore.load(blocked.id);
+    expect(failedBlocked.status).toBe("failed");
+    expect(failedBlocked.error).toEqual({
+      code: "TURN_LIMIT",
+      message: "Turn limit reached (1)",
+    });
+    expect(failedBlocked.steeringQueue).toEqual([]);
+
+    const approvalStore = makeStore(tempDir("smith-p1-state-"));
+    let adapterCalls = 0;
+    const approvalHarness = new SessionHarness({
+      store: approvalStore,
+      runtime: new ScriptedRuntime([hostActionEnvelope()]),
+      maxTurns: 1,
+      hostActions: new HostActionCoordinator({
+        policy: { allowedActions: ["fixture.write"], approvalRequired: true },
+        adapter: {
+          execute() {
+            adapterCalls += 1;
+            return { output: { done: true } };
+          },
+        },
+        dryRun: false,
+      }),
+    });
+    const waiting = await approvalHarness.start({
+      source: "local",
+      repository: repo,
+      text: "Write via host.",
+    });
+    const queued = await approvalHarness.steer(waiting.id, "After approval.");
+    expect(queued.steeringQueue).toHaveLength(1);
+    await expectSessionError(
+      approvalHarness.approve(waiting.id, "apr_1_0", { actor: "alice" }),
+      "TURN_LIMIT",
+    );
+    const failedApproval = approvalStore.load(waiting.id);
+    expect(failedApproval.status).toBe("failed");
+    expect(failedApproval.error).toEqual({
+      code: "TURN_LIMIT",
+      message: "Turn limit reached (1)",
+    });
+    expect(failedApproval.steeringQueue).toEqual([]);
+    expect(failedApproval.actionResults).toEqual([
+      expect.objectContaining({ kind: "host_action", status: "executed" }),
+    ]);
+    expect(failedApproval.actionLedger).toHaveLength(1);
+    expect(adapterCalls).toBe(1);
   });
 
   it("re-checks authorization at approval time and fails closed on inconsistent action records", async () => {
